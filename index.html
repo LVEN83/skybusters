@@ -70,6 +70,7 @@
     <div id="toolbar">
       <span>SECTOR-9 // CYBER-TOWER DUEL</span>
       <div class="btns">
+        <button id="btnMusic" class="on">MUSIC: ON</button>
         <button id="btnSound" class="on">SFX: ON</button>
         <button id="btnRestart">RESTART (R)</button>
       </div>
@@ -86,7 +87,6 @@
   const ctx = canvas.getContext("2d");
   ctx.imageSmoothingEnabled = false;
 
-  // 16-bit SNES widescreen layout
   const W = 960;
   const H = 600;
   const BARRIER_W = 20;
@@ -95,7 +95,6 @@
   const BARRIER_X = VIEW_W;           // 470
   const P2_VX = VIEW_W + BARRIER_W;   // 490
 
-  // Platformer physics
   const GRAVITY = 1360;
   const JUMP_VEL = -535;
   const MOVE_SPEED = 240;
@@ -103,7 +102,6 @@
   const PW = 22;
   const PH = 34;
 
-  // World: 8 Named Floors x 320px + Ground + Glass Summit
   const FLOOR_H = 320;
   const FLOOR_COUNT = 8;
   const TOP_H = 220;
@@ -124,22 +122,42 @@
   ];
 
   // =========================================================================
-  // WEBAUDIO SYNTH (SNES Cyborg + Sci-Fi SFX)
+  // WEBAUDIO ENGINE: SFX + FUNKY BLADE RUNNER SYNTH SEQUENCER
   // =========================================================================
   let audioCtx = null;
+  let masterGain = null;
+  let musicGain = null;
+  let noiseBuf = null;
   let soundOn = true;
+  let musicOn = true;
+  let seqStarted = false;
 
   function ac() {
-    if (!soundOn) return null;
     if (!audioCtx) {
       const C = window.AudioContext || window.webkitAudioContext;
-      if (C) audioCtx = new C();
+      if (!C) return null;
+      audioCtx = new C();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.85;
+      masterGain.connect(audioCtx.destination);
+
+      musicGain = audioCtx.createGain();
+      musicGain.gain.value = musicOn ? 0.52 : 0;
+      musicGain.connect(masterGain);
+
+      // Shared white-noise buffer
+      const n = audioCtx.sampleRate * 1.0;
+      noiseBuf = audioCtx.createBuffer(1, n, audioCtx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
     }
-    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    if (!seqStarted) startMusicSequencer();
     return audioCtx;
   }
 
   function tone(f1, f2, dur, type = "square", vol = 0.06, delay = 0) {
+    if (!soundOn) return;
     const a = ac();
     if (!a) return;
     const t = a.currentTime + delay;
@@ -151,29 +169,37 @@
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g);
-    g.connect(a.destination);
+    g.connect(masterGain);
     o.start(t);
     o.stop(t + dur + 0.01);
   }
 
-  function noise(dur, vol = 0.1, delay = 0) {
+  function noise(dur, vol = 0.1, delay = 0, hpFreq = 0) {
+    if (!soundOn) return;
     const a = ac();
-    if (!a) return;
-    const n = Math.floor(a.sampleRate * dur);
-    const buf = a.createBuffer(1, n, a.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    if (!a || !noiseBuf) return;
+    const t = a.currentTime + delay;
     const s = a.createBufferSource();
-    s.buffer = buf;
+    s.buffer = noiseBuf;
     const g = a.createGain();
-    g.gain.value = vol;
-    s.connect(g);
-    g.connect(a.destination);
-    s.start(a.currentTime + delay);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    if (hpFreq > 0) {
+      const f = a.createBiquadFilter();
+      f.type = "bandpass";
+      f.frequency.value = hpFreq;
+      s.connect(f);
+      f.connect(g);
+    } else {
+      s.connect(g);
+    }
+    g.connect(masterGain);
+    s.start(t);
+    s.stop(t + dur + 0.01);
   }
 
-  // Metallic robotic FM-like Cyborg pain / servo glitch SFX
   function cyborgPainSFX(heavy = false) {
+    if (!soundOn) return;
     const a = ac();
     if (!a) return;
     const t = a.currentTime;
@@ -191,18 +217,16 @@
     mod.frequency.linearRampToValueAtTime(28, t + dur);
     modGain.gain.setValueAtTime(160, t);
 
-    outGain.gain.setValueAtTime(heavy ? 0.11 : 0.08, t);
+    outGain.gain.setValueAtTime(heavy ? 0.12 : 0.08, t);
     outGain.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
     mod.connect(modGain);
     modGain.connect(car.frequency);
     car.connect(outGain);
-    outGain.connect(a.destination);
+    outGain.connect(masterGain);
 
-    car.start(t);
-    mod.start(t);
-    car.stop(t + dur + 0.01);
-    mod.stop(t + dur + 0.01);
+    car.start(t); mod.start(t);
+    car.stop(t + dur + 0.01); mod.stop(t + dur + 0.01);
     noise(0.12, heavy ? 0.11 : 0.06);
   }
 
@@ -221,6 +245,23 @@
     hit()      { cyborgPainSFX(false); },
     boom()     { noise(0.36, 0.17); tone(150, 38, 0.34, "sawtooth", 0.11); cyborgPainSFX(true); },
     lockBtn()  { tone(260, 680, 0.08, "square", 0.07); tone(680, 320, 0.13, "square", 0.06, 0.07); },
+    droneBeep() {
+      // Low beep-beep + faint radio static
+      tone(175, 165, 0.065, "square", 0.055, 0);
+      tone(145, 138, 0.065, "square", 0.055, 0.09);
+      noise(0.14, 0.035, 0, 1600);
+    },
+    droneZap() {
+      // Low beep-beep + heavy static zap!
+      tone(160, 110, 0.08, "sawtooth", 0.08, 0);
+      tone(130, 85, 0.11, "sawtooth", 0.08, 0.09);
+      noise(0.26, 0.15, 0, 2200);
+      cyborgPainSFX(false);
+    },
+    dronePop() {
+      noise(0.18, 0.12, 0, 1800);
+      tone(320, 75, 0.15, "square", 0.07);
+    },
     ready(go) {
       if (go) { tone(523, 523, 0.08, "square", 0.07); tone(784, 1046, 0.20, "square", 0.08, 0.07); }
       else    { tone(440, 440, 0.10, "square", 0.05); }
@@ -235,208 +276,260 @@
     }
   };
 
+  // --- Funky Blade Runner Synth Sequencer (104 BPM C-minor) ---
+  function midiFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+  function schedBass(t, midi, dur) {
+    if (!musicGain || !musicOn) return;
+    const o = audioCtx.createOscillator();
+    const o2 = audioCtx.createOscillator();
+    const flt = audioCtx.createBiquadFilter();
+    const g = audioCtx.createGain();
+
+    o.type = "sawtooth";
+    o2.type = "square";
+    const f = midiFreq(midi);
+    o.frequency.setValueAtTime(f, t);
+    o2.frequency.setValueAtTime(f * 0.5, t); // fat sub octave
+
+    flt.type = "lowpass";
+    flt.Q.value = 5.5;
+    flt.frequency.setValueAtTime(1400, t);
+    flt.frequency.exponentialRampToValueAtTime(220, t + dur);
+
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.11, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    o.connect(flt); o2.connect(flt);
+    flt.connect(g); g.connect(musicGain);
+    o.start(t); o2.start(t);
+    o.stop(t + dur + 0.02); o2.stop(t + dur + 0.02);
+  }
+
+  function schedPadChord(t, notes, dur) {
+    if (!musicGain || !musicOn) return;
+    const flt = audioCtx.createBiquadFilter();
+    const g = audioCtx.createGain();
+    flt.type = "lowpass";
+    flt.frequency.setValueAtTime(420, t);
+    flt.frequency.linearRampToValueAtTime(1250, t + dur * 0.45);
+    flt.frequency.linearRampToValueAtTime(500, t + dur);
+
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.042, t + 0.25);
+    g.gain.setValueAtTime(0.038, t + dur - 0.25);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    flt.connect(g);
+    g.connect(musicGain);
+
+    for (const m of notes) {
+      const o1 = audioCtx.createOscillator();
+      const o2 = audioCtx.createOscillator();
+      o1.type = "sawtooth";
+      o2.type = "sawtooth";
+      const f = midiFreq(m);
+      o1.frequency.setValueAtTime(f * 0.996, t); // warm CS-80 chorus detune
+      o2.frequency.setValueAtTime(f * 1.004, t);
+      o1.connect(flt); o2.connect(flt);
+      o1.start(t); o2.start(t);
+      o1.stop(t + dur + 0.03); o2.stop(t + dur + 0.03);
+    }
+  }
+
+  function schedLead(t, midi, dur) {
+    if (!musicGain || !musicOn) return;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(midiFreq(midi), t);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.065, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(musicGain);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+
+  function schedDrum(t, kind) {
+    if (!musicGain || !musicOn || !noiseBuf) return;
+    if (kind === "kick") {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = "sine";
+      o.frequency.setValueAtTime(128, t);
+      o.frequency.exponentialRampToValueAtTime(36, t + 0.14);
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      o.connect(g); g.connect(musicGain);
+      o.start(t); o.stop(t + 0.17);
+    } else if (kind === "snare") {
+      // Blade Runner gated cyber-snare
+      const s = audioCtx.createBufferSource();
+      s.buffer = noiseBuf;
+      const f = audioCtx.createBiquadFilter();
+      f.type = "bandpass";
+      f.frequency.value = 1800;
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.setValueAtTime(0.08, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      s.connect(f); f.connect(g); g.connect(musicGain);
+      s.start(t); s.stop(t + 0.16);
+    } else if (kind === "hat") {
+      const s = audioCtx.createBufferSource();
+      s.buffer = noiseBuf;
+      const f = audioCtx.createBiquadFilter();
+      f.type = "highpass";
+      f.frequency.value = 6500;
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.035, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+      s.connect(f); f.connect(g); g.connect(musicGain);
+      s.start(t); s.stop(t + 0.05);
+    }
+  }
+
+  function startMusicSequencer() {
+    if (seqStarted || !audioCtx) return;
+    seqStarted = true;
+
+    const stepDur = 60 / 104 / 4; // 104 BPM 16th note
+    let step = 0;
+    let nextTime = audioCtx.currentTime + 0.08;
+
+    // 4-bar Blade Runner Cm9 -> Abmaj7 -> Fm9 -> G7sus4/G7 groove
+    const CHORDS = [
+      [48, 51, 55, 58, 62], // Cm9
+      [44, 48, 51, 55],     // Abmaj7
+      [41, 44, 48, 51, 55], // Fm9
+      [43, 48, 50, 53]      // G7sus4
+    ];
+
+    // Funky syncopated 16-step bass patterns per bar (0 = rest)
+    const BASS = [
+      [36, 0, 36, 48,  0, 39, 43, 0,  36, 0, 46, 48,  0, 43, 39, 41],
+      [32, 0, 32, 44,  0, 36, 39, 0,  32, 0, 43, 44,  0, 39, 36, 39],
+      [29, 0, 29, 41,  0, 32, 36, 0,  29, 0, 39, 41,  0, 36, 32, 34],
+      [31, 0, 31, 43,  0, 36, 38, 0,  31, 0, 41, 43,  0, 38, 35, 43]
+    ];
+
+    // Dreamy cyberpunk lead motifs
+    const LEAD = [
+      [79, 0, 0, 75,  0, 0, 74, 0,  72, 0, 0, 0,  0, 70, 72, 0],
+      [75, 0, 0, 0,   79, 0, 75, 0,  0, 72, 0, 0,  0, 0, 0, 0],
+      [77, 0, 0, 75,  0, 0, 72, 0,  68, 0, 0, 72,  0, 75, 0, 0],
+      [74, 0, 0, 0,   72, 0, 74, 0,  79, 0, 0, 0,  0, 0, 74, 0]
+    ];
+
+    setInterval(() => {
+      if (!audioCtx || audioCtx.state !== "running") return;
+      while (nextTime < audioCtx.currentTime + 0.14) {
+        const bar = Math.floor(step / 16) % 4;
+        const s = step % 16;
+
+        if (s === 0) schedPadChord(nextTime, CHORDS[bar], stepDur * 15.5);
+
+        const bNote = BASS[bar][s];
+        if (bNote) schedBass(nextTime, bNote, stepDur * 1.35);
+
+        const lNote = LEAD[bar][s];
+        if (lNote) schedLead(nextTime, lNote, stepDur * 2.2);
+
+        // Funky breakbeat kick/snare/hat
+        if (s === 0 || s === 6 || s === 8 || s === 10 || s === 14) {
+          if (s !== 8 || bar % 2 === 1) schedDrum(nextTime, "kick");
+        }
+        if (s === 4 || s === 12) schedDrum(nextTime, "snare");
+        if (s % 2 === 0 || s === 7 || s === 15) schedDrum(nextTime, "hat");
+
+        nextTime += stepDur;
+        step = (step + 1) % 64;
+      }
+    }, 40);
+  }
+
   // =========================================================================
-  // 16-BIT SNES CYBORG SPRITES (14x20 matrix @ 2x -> 28x40 shaded sprites)
+  // 16-BIT SNES CYBORG + DRONE + ITEM SPRITES
   // =========================================================================
   const PAL_CYBORG1 = {
-    ".": null,
-    K: "#060b14", // deep obsidian outline
-    A: "#16263a", // dark titanium armor
-    B: "#2e4e72", // mid steel-slate
-    H: "#6c9ec4", // bright chrome highlight
-    V: "#00f0ff", // neon cyan cyber visor & core
-    W: "#d8ffff", // optic white glint
-    G: "#263648", // joint gunmetal
-    E: "#ff9820"  // thruster/accent
+    ".": null, K: "#060b14", A: "#16263a", B: "#2e4e72",
+    H: "#6c9ec4", V: "#00f0ff", W: "#d8ffff", G: "#263648", E: "#ff9820"
   };
-
   const PAL_CYBORG2 = {
-    ".": null,
-    K: "#10060c",
-    A: "#2a1420", // dark crimson-obsidian armor
-    B: "#5a2438", // mid gunmetal-burgundy
-    H: "#a65874", // metallic rose-chrome highlight
-    V: "#ff2858", // neon crimson cyber visor & core
-    W: "#ffe8a0", // optic amber glint
-    G: "#3c2230",
-    E: "#38f0ff"
+    ".": null, K: "#10060c", A: "#2a1420", B: "#5a2438",
+    H: "#a65874", V: "#ff2858", W: "#ffe8a0", G: "#3c2230", E: "#38f0ff"
   };
 
   const CYBORG_FRAMES = {
     idle: [
-      ".....KKKKK....",
-      "....KAHHHAK...",
-      "...KAAVVVVAK..",
-      "...KAVWWWWVK..",
-      "...KAAABBBAAK.",
-      "....KKGGGGKK..",
-      "..KKHHBBBBHHK.",
-      ".KHHBAVVVABHK.",
-      ".KBBKAVVVAKBK.",
-      ".KGGKBBBBBGWK.",
-      ".KAAKGGGGGKHK.",
-      "..KK.KAAAK.KK.",
-      "....KBBKBBK...",
-      "...KAAK.KAAK..",
-      "...KGGK.KGGK..",
-      "...KBBK.KBBK..",
-      "..KHHK...KHHK.",
-      "..KKKK...KKKK."
+      ".....KKKKK....","....KAHHHAK...","...KAAVVVVAK..","...KAVWWWWVK..","...KAAABBBAAK.","....KKGGGGKK..",
+      "..KKHHBBBBHHK.",".KHHBAVVVABHK.",".KBBKAVVVAKBK.",".KGGKBBBBBGWK.",".KAAKGGGGGKHK.","..KK.KAAAK.KK.",
+      "....KBBKBBK...","...KAAK.KAAK..","...KGGK.KGGK..","...KBBK.KBBK..","..KHHK...KHHK.","..KKKK...KKKK."
     ],
     run1: [
-      ".....KKKKK....",
-      "....KAHHHAK...",
-      "...KAAVVVVAK..",
-      "...KAVWWWWVK..",
-      "...KAAABBBAAK.",
-      "....KKGGGGKK..",
-      "..KKHHBBBBHHK.",
-      ".KHHBAVVVABHK.",
-      ".KBBKAVVVAKGWK",
-      ".KK.KBBBBBKHK.",
-      "....KGGGGGK...",
-      "....KBBKAAK...",
-      "...KAAK.KBBK..",
-      "..KGGK...KGGK.",
-      ".KHHK.....KHHK",
-      ".KKKK.....KKKK",
-      "..............",
-      ".............."
+      ".....KKKKK....","....KAHHHAK...","...KAAVVVVAK..","...KAVWWWWVK..","...KAAABBBAAK.","....KKGGGGKK..",
+      "..KKHHBBBBHHK.",".KHHBAVVVABHK.",".KBBKAVVVAKGWK",".KK.KBBBBBKHK.","....KGGGGGK...","....KBBKAAK...",
+      "...KAAK.KBBK..","..KGGK...KGGK.",".KHHK.....KHHK",".KKKK.....KKKK","..............",".............."
     ],
     run2: [
-      ".....KKKKK....",
-      "....KAHHHAK...",
-      "...KAAVVVVAK..",
-      "...KAVWWWWVK..",
-      "...KAAABBBAAK.",
-      "....KKGGGGKK..",
-      "...KHHBBBBHHK.",
-      "..KHHBAVVVABK.",
-      "...KKAVVVAKWK.",
-      "....KBBBBBKHK.",
-      "....KGGGGGK...",
-      "....KAAKBBK...",
-      "...KBBK.KAAK..",
-      "...KGGK.KGGK..",
-      "..KHHK...KHHK.",
-      "..KKKK...KKKK.",
-      "..............",
-      ".............."
+      ".....KKKKK....","....KAHHHAK...","...KAAVVVVAK..","...KAVWWWWVK..","...KAAABBBAAK.","....KKGGGGKK..",
+      "...KHHBBBBHHK.","..KHHBAVVVABK.","...KKAVVVAKWK.","....KBBBBBKHK.","....KGGGGGK...","....KAAKBBK...",
+      "...KBBK.KAAK..","...KGGK.KGGK..","..KHHK...KHHK.","..KKKK...KKKK.","..............",".............."
     ],
     jump: [
-      ".....KKKKK....",
-      "....KAHHHAK...",
-      "...KAAVVVVAK..",
-      "...KAVWWWWVK..",
-      "...KAAABBBAAK.",
-      ".KK.KKGGGGKK..",
-      "KHHKHHBBBBHHK.",
-      "KBBKBAVVVABGWK",
-      ".KK.KAVVVAKHK.",
-      "....KBBBBBK...",
-      "...KAAKKAAK...",
-      "..KGGK..KGGK..",
-      ".KHHK....KHHK.",
-      ".KKKK....KKKK.",
-      "..............",
-      "..............",
-      "..............",
-      ".............."
+      ".....KKKKK....","....KAHHHAK...","...KAAVVVVAK..","...KAVWWWWVK..","...KAAABBBAAK.",".KK.KKGGGGKK..",
+      "KHHKHHBBBBHHK.","KBBKBAVVVABGWK",".KK.KAVVVAKHK.","....KBBBBBK...","...KAAKKAAK...","..KGGK..KGGK..",
+      ".KHHK....KHHK.",".KKKK....KKKK.","..............","..............","..............",".............."
     ],
     shoot: [
-      ".....KKKKK....",
-      "....KAHHHAK...",
-      "...KAAVVVVAK..",
-      "...KAVWWWWVK..",
-      "...KAAABBBAAK.",
-      "....KKGGGGKK..",
-      "..KKHHBBBBHHK.",
-      ".KHHBAVVVABGGK",
-      ".KBBKAVVVAKWWW",
-      ".KGGKBBBBBKGGK",
-      ".KAAKGGGGGK.KK",
-      "..KK.KAAAK....",
-      "....KBBKBBK...",
-      "...KAAK.KAAK..",
-      "...KGGK.KGGK..",
-      "...KBBK.KBBK..",
-      "..KHHK...KHHK.",
-      "..KKKK...KKKK."
+      ".....KKKKK....","....KAHHHAK...","...KAAVVVVAK..","...KAVWWWWVK..","...KAAABBBAAK.","....KKGGGGKK..",
+      "..KKHHBBBBHHK.",".KHHBAVVVABGGK",".KBBKAVVVAKWWW",".KGGKBBBBBKGGK",".KAAKGGGGGK.KK","..KK.KAAAK....",
+      "....KBBKBBK...","...KAAK.KAAK..","...KGGK.KGGK..","...KBBK.KBBK..","..KHHK...KHHK.","..KKKK...KKKK."
     ],
     dazed: [
-      ".....KKKKK....",
-      "....KAHHHAK...",
-      "...KAAEEEEAK..",
-      "...KAEWWWWAEK.",
-      "...KAAABBBAAK.",
-      "....KKGGGGKK..",
-      "..KKHHBBBBHHK.",
-      ".KHHBAAAAABHK.",
-      ".KBBKBBBBBKBBK",
-      ".KGGKGGGGGKGGK",
-      "..KK.KAAAK.KK.",
-      "....KBBKBBK...",
-      "...KAAK.KAAK..",
-      "...KGGK.KGGK..",
-      "...KBBK.KBBK..",
-      "..KHHK...KHHK.",
-      "..KKKK...KKKK.",
-      ".............."
+      ".....KKKKK....","....KAHHHAK...","...KAAEEEEAK..","...KAEWWWWAEK.","...KAAABBBAAK.","....KKGGGGKK..",
+      "..KKHHBBBBHHK.",".KHHBAAAAABHK.",".KBBKBBBBBKBBK",".KGGKGGGGGKGGK","..KK.KAAAK.KK.","....KBBKBBK...",
+      "...KAAK.KAAK..","...KGGK.KGGK..","...KBBK.KBBK..","..KHHK...KHHK.","..KKKK...KKKK.",".............."
     ]
   };
 
   const BOMB_SPRITE = [
-    "......YY..",
-    ".....YYO..",
-    "...KKKK...",
-    "..KGGGGK..",
-    ".KDDMMMDK.",
-    ".KDWWMMDK.",
-    ".KDWMMMMK.",
-    ".KDDMMMMK.",
-    "..KDDDDK..",
-    "...KKKK..."
+    "......YY..",".....YYO..","...KKKK...","..KGGGGK..",".KDDMMMDK.",
+    ".KDWWMMDK.",".KDWMMMMK.",".KDDMMMMK.","..KDDDDK..","...KKKK..."
   ];
-  const PAL_BOMB = {
-    ".": null, K: "#0a0a14", D: "#242c44", M: "#485880",
-    W: "#c8e0ff", G: "#d89830", Y: "#fff060", O: "#ff5820"
-  };
-  const PAL_BOMB_HOT = {
-    ".": null, K: "#180408", D: "#881018", M: "#e82820",
-    W: "#fff8a0", G: "#ffd840", Y: "#ffffff", O: "#ff9020"
-  };
-  const PAL_BOMB_DUD = {
-    ".": null, K: "#14141c", D: "#343444", M: "#525268",
-    W: "#8888a0", G: "#606074", Y: "#585868", O: "#484858"
-  };
+  const PAL_BOMB = { ".": null, K: "#0a0a14", D: "#242c44", M: "#485880", W: "#c8e0ff", G: "#d89830", Y: "#fff060", O: "#ff5820" };
+  const PAL_BOMB_HOT = { ".": null, K: "#180408", D: "#881018", M: "#e82820", W: "#fff8a0", G: "#ffd840", Y: "#ffffff", O: "#ff9020" };
+  const PAL_BOMB_DUD = { ".": null, K: "#14141c", D: "#343444", M: "#525268", W: "#8888a0", G: "#606074", Y: "#585868", O: "#484858" };
 
   const JET_SPRITE = [
-    "..KKKK.KKKK.",
-    ".KHHHK.KHHHK",
-    ".KAAAKKKAAAK",
-    ".KABVVVVVBAK",
-    ".KAAABBBAAAK",
-    ".KGGGK.KGGGK",
-    "..KYK...KYK.",
-    "..KOK...KOK."
+    "..KKKK.KKKK.",".KHHHK.KHHHK",".KAAAKKKAAAK",".KABVVVVVBAK",
+    ".KAAABBBAAAK",".KGGGK.KGGGK","..KYK...KYK.","..KOK...KOK."
   ];
-  const PAL_JET = {
-    ".": null, K: "#080c14", H: "#90c8e8", A: "#284464",
-    B: "#4878a8", V: "#30f4ff", G: "#203040", Y: "#fff060", O: "#ff6820"
-  };
+  const PAL_JET = { ".": null, K: "#080c14", H: "#90c8e8", A: "#284464", B: "#4878a8", V: "#30f4ff", G: "#203040", Y: "#fff060", O: "#ff6820" };
 
   const SPEAR_SPRITE = [
-    ".......KK...",
-    "......KHHK..",
-    "KKKKKKKRRHK.",
-    "KGGGGGGWWWWK",
-    "KKKKKKKRRHK.",
-    "......KHHK..",
-    ".......KK..."
+    ".......KK...","......KHHK..","KKKKKKKRRHK.","KGGGGGGWWWWK",
+    "KKKKKKKRRHK.","......KHHK..",".......KK..."
   ];
-  const PAL_SPEAR = {
-    ".": null, K: "#140608", H: "#ffe880", R: "#ff3048", W: "#ffffff", G: "#808c9e"
-  };
+  const PAL_SPEAR = { ".": null, K: "#140608", H: "#ffe880", R: "#ff3048", W: "#ffffff", G: "#808c9e" };
+
+  // Small round flying Hunter Robot Drone (11x11 @ 2x = 22x22)
+  const DRONE_SPRITE = [
+    "...KKKKK...",
+    "..KHHHHHK..",
+    ".KHAAAAAHK.",
+    "KHAAEEAAAHK",
+    "KHAEWWWEAHK",
+    "KHAAEEAAAHK",
+    "KHAAAAAAAHK",
+    ".KBBBBBBBK.",
+    "..KGGGGGK..",
+    "...K.K.K...",
+    ".....E....."
+  ];
+  const PAL_DRONE_PATROL = { ".": null, K: "#080c14", H: "#8cb4d8", A: "#2a405c", B: "#1c2c40", G: "#141e2c", E: "#00e8ff", W: "#ffffff" };
+  const PAL_DRONE_ALERT  = { ".": null, K: "#180408", H: "#ffb090", A: "#582030", B: "#381420", G: "#240c14", E: "#ff3048", W: "#fff490" };
 
   function bake(matrix, pal, scale = 2, flip = false) {
     const h = matrix.length, w = matrix[0].length;
@@ -469,29 +562,27 @@
   const JET_IMG = bake(JET_SPRITE, PAL_JET, 2, false);
   const SPEAR_IMG_R = bake(SPEAR_SPRITE, PAL_SPEAR, 2, false);
   const SPEAR_IMG_L = bake(SPEAR_SPRITE, PAL_SPEAR, 2, true);
+  const DRONE_PATROL_IMG = bake(DRONE_SPRITE, PAL_DRONE_PATROL, 2, false);
+  const DRONE_ALERT_IMG = bake(DRONE_SPRITE, PAL_DRONE_ALERT, 2, false);
 
   // =========================================================================
-  // BLADE RUNNER RAIN & HOVER TRAFFIC
+  // BLADE RUNNER ATMOSPHERE
   // =========================================================================
   const rainDrops = Array.from({ length: 85 }, () => ({
-    x: Math.random() * W,
-    y: Math.random() * H,
-    len: 8 + Math.random() * 14,
-    spd: 360 + Math.random() * 240
+    x: Math.random() * W, y: Math.random() * H,
+    len: 8 + Math.random() * 14, spd: 360 + Math.random() * 240
   }));
 
   const spinners = Array.from({ length: 9 }, (_, i) => ({
-    x: Math.random() * W,
-    y: 70 + (i * 48) % 340,
+    x: Math.random() * W, y: 70 + (i * 48) % 340,
     vx: (i % 2 === 0 ? 1 : -1) * (45 + (i % 3) * 30),
-    col: i % 2 === 0 ? "#00e8ff" : "#ff3860",
-    size: 2 + (i % 2)
+    col: i % 2 === 0 ? "#00e8ff" : "#ff3860", size: 2 + (i % 2)
   }));
 
   // =========================================================================
   // WORLD & LEVEL BUILDER
   // =========================================================================
-  let state = "title"; // "title" | "countdown" | "playing" | "gameover"
+  let state = "title";
   let countdown = 0;
   let winner = -1;
   let shake = 0;
@@ -502,21 +593,16 @@
   let players = [];
   let shots = [];
   let warps = [];
-  let hooks = [];   // Active Scorpion Spear chains pulling & slamming rival into wall!
+  let hooks = [];
   let blasts = [];
   let particles = [];
   let glassPanes = [];
 
-  function mirrorRect(r) {
-    return { ...r, x: VIEW_W - r.x - r.w };
-  }
-  function mirrorStair(st) {
-    return { x1: VIEW_W - st.x1, y1: st.y1, x2: VIEW_W - st.x2, y2: st.y2 };
-  }
+  function mirrorRect(r) { return { ...r, x: VIEW_W - r.x - r.w }; }
+  function mirrorStair(st) { return { x1: VIEW_W - st.x1, y1: st.y1, x2: VIEW_W - st.x2, y2: st.y2 }; }
   function mirrorMover(m) {
     return {
-      ...m,
-      x: VIEW_W - m.x - m.w,
+      ...m, x: VIEW_W - m.x - m.w,
       x1: m.dx ? VIEW_W - m.x2 - m.w : VIEW_W - m.x1 - m.w,
       x2: m.dx ? VIEW_W - m.x1 - m.w : VIEW_W - m.x2 - m.w
     };
@@ -529,11 +615,10 @@
       { x: 16, y: GROUND_Y, w: VIEW_W - 28, h: 90 }
     ];
 
-    // Hard precision ledges (verified jump steps, wider 470px arena)
     const ledges = [
       // FL-01: SUB-LEVEL
       { x: 146, y: 2700, w: 74, h: 14 },
-      { x: 378, y: 2562, w: 74, h: 14 }, // Wall Button 1 perch
+      { x: 378, y: 2562, w: 74, h: 14 }, // Wall Lock 1
       { x: 225, y: 2490, w: 76, h: 14 }, // FL-02 entry
 
       // FL-02: CONDUIT STAIRS
@@ -543,18 +628,23 @@
 
       // FL-03: NEON GIRDERS
       { x: 96,  y: 2046, w: 56, h: 14 },
-      { x: 220, y: 1986, w: 58, h: 14 },
-      { x: 368, y: 1920, w: 84, h: 14 }, // Wall Button 2 perch
-      { x: 218, y: 1850, w: 74, h: 14 }, // FL-04 entry
+      { x: 170, y: 1986, w: 68, h: 14 }, // also serves as bail landing below Jetpack pocket
+      { x: 368, y: 1920, w: 84, h: 14 }, // Wall Lock 2
+      { x: 248, y: 1845, w: 74, h: 14 }, // FL-04 entry
+
+      // *** SINGLE JETPACK SIDE POCKET (Middle of tower: FL-04 far outer edge) ***
+      // Detour down-left onto (20..78, 1905). Unreachable upward back to 1845 or 1690!
+      // Only way UP is the Jetpack (or drop down to 1986 to bail).
+      { x: 20,  y: 1905, w: 58, h: 14 },
 
       // FL-04: CORE SHAFT
-      { x: 26,  y: 1690, w: 64, h: 14 },
-      { x: 228, y: 1596, w: 66, h: 14 },
+      { x: 76,  y: 1690, w: 68, h: 14 },
+      { x: 268, y: 1596, w: 66, h: 14 },
       { x: 356, y: 1528, w: 72, h: 14 }, // FL-05 entry
 
       // FL-05: TRANSIT SPAN
       { x: 26,  y: 1318, w: 58, h: 14 },
-      { x: 372, y: 1200, w: 80, h: 14 }, // Wall Button 3 perch & FL-06 entry
+      { x: 372, y: 1200, w: 80, h: 14 }, // Wall Lock 3 & FL-06 entry
 
       // FL-06: TURBINE BAY
       { x: 158, y: 1106, w: 68, h: 14 },
@@ -562,7 +652,7 @@
       { x: 260, y: 882,  w: 68, h: 14 }, // FL-07 entry
 
       // FL-07: SKY CATWALK
-      { x: 378, y: 814,  w: 74, h: 14 }, // Wall Button 4 perch
+      { x: 378, y: 814,  w: 74, h: 14 }, // Wall Lock 4
       { x: 52,  y: 674,  w: 62, h: 14 },
       { x: 328, y: 556,  w: 74, h: 14 }, // FL-08 entry
 
@@ -573,21 +663,19 @@
       { x: 196, y: 190,  w: 80, h: 14 }  // Final glass-breaker perch
     ];
 
-    // Walkable Stairs
     const stairs = [
-      { x1: 24,  y1: 2790, x2: 146, y2: 2700 }, // FL-01
-      { x1: 80,  y1: 2352, x2: 224, y2: 2258 }, // FL-02
-      { x1: 90,  y1: 1690, x2: 228, y2: 1596 }, // FL-04
-      { x1: 372, y1: 1200, x2: 226, y2: 1106 }, // FL-06
-      { x1: 328, y1: 556,  x2: 196, y2: 462  }  // FL-08
+      { x1: 24,  y1: 2790, x2: 146, y2: 2700 },
+      { x1: 80,  y1: 2352, x2: 224, y2: 2258 },
+      { x1: 144, y1: 1690, x2: 268, y2: 1596 },
+      { x1: 372, y1: 1200, x2: 226, y2: 1106 },
+      { x1: 328, y1: 556,  x2: 196, y2: 462  }
     ];
 
-    // Moving Platforms
     const movers = [
       { x: 235, y: 2630, w: 60, h: 14, x1: 235, x2: 335, y1: 2630, y2: 2630, speed: 94,  dir: 1,  dx: true },
       { x: 64,  y: 2422, w: 58, h: 14, x1: 64,  x2: 175, y1: 2422, y2: 2422, speed: 98,  dir: 1,  dx: true },
       { x: 190, y: 2116, w: 58, h: 14, x1: 190, x2: 310, y1: 2116, y2: 2116, speed: 102, dir: -1, dx: true },
-      { x: 104, y: 1780, w: 58, h: 14, x1: 104, x2: 104, y1: 1735, y2: 1815, speed: 66,  dir: 1,  dx: false },
+      { x: 190, y: 1765, w: 58, h: 14, x1: 190, x2: 190, y1: 1735, y2: 1795, speed: 64,  dir: 1,  dx: false },
       { x: 220, y: 1458, w: 58, h: 14, x1: 220, x2: 330, y1: 1458, y2: 1458, speed: 104, dir: 1,  dx: true },
       { x: 86,  y: 1388, w: 56, h: 14, x1: 86,  x2: 210, y1: 1388, y2: 1388, speed: 108, dir: -1, dx: true },
       { x: 125, y: 1250, w: 60, h: 14, x1: 125, x2: 295, y1: 1250, y2: 1250, speed: 114, dir: 1,  dx: true },
@@ -597,26 +685,31 @@
       { x: 130, y: 322,  w: 56, h: 14, x1: 130, x2: 295, y1: 322,  y2: 322,  speed: 118, dir: 1,  dx: true }
     ];
 
-    // Big Center-Wall Buttons (2s barrier lock above rival)
     const wallButtons = [
-      { x: 440, y: 2520, w: 18, h: 42 }, // FL-01
-      { x: 440, y: 1878, w: 18, h: 42 }, // FL-03
-      { x: 440, y: 1158, w: 18, h: 42 }, // FL-05
-      { x: 440, y: 772,  w: 18, h: 42 }  // FL-07
+      { x: 440, y: 2520, w: 18, h: 42 },
+      { x: 440, y: 1878, w: 18, h: 42 },
+      { x: 440, y: 1158, w: 18, h: 42 },
+      { x: 440, y: 772,  w: 18, h: 42 }
     ];
 
-    // Shoot-to-open Tech Crates! ("bomb", "jet", "spear")
+    // Crates: ONLY ONE Jetpack crate (hidden in the middle FL-04 dead-end pocket!)
     const crateDefs = [
-      { x: 250, y: 2762, kind: "jet"   }, // FL-01 ground (rocket up 3 floors!)
-      { x: 170, y: 2672, kind: "bomb"  }, // FL-01
-      { x: 244, y: 2230, kind: "spear" }, // FL-02 Scorpion Spear!
-      { x: 380, y: 2160, kind: "bomb"  }, // FL-02
-      { x: 392, y: 1892, kind: "jet"   }, // FL-03 Jetpack!
-      { x: 248, y: 1568, kind: "bomb"  }, // FL-04
-      { x: 44,  y: 1290, kind: "spear" }, // FL-05 Scorpion Spear!
-      { x: 178, y: 1078, kind: "jet"   }, // FL-06 Jetpack!
-      { x: 70,  y: 646,  kind: "bomb"  }, // FL-07
-      { x: 152, y: 434,  kind: "spear" }  // FL-08 Scorpion Spear!
+      { x: 170, y: 2672, kind: "bomb",  oneShot: false },
+      { x: 244, y: 2230, kind: "spear", oneShot: false },
+      { x: 380, y: 2160, kind: "bomb",  oneShot: false },
+      { x: 26,  y: 1877, kind: "jet",   oneShot: true  }, // <-- THE ONE JETPACK CRATE!
+      { x: 288, y: 1568, kind: "bomb",  oneShot: false },
+      { x: 44,  y: 1290, kind: "spear", oneShot: false },
+      { x: 178, y: 1078, kind: "bomb",  oneShot: false },
+      { x: 70,  y: 646,  kind: "spear", oneShot: false },
+      { x: 152, y: 434,  kind: "bomb",  oneShot: false }
+    ];
+
+    // 3 Small Round Flying Hunter Drones spaced across the upper third (FL-06, FL-07, FL-08)
+    const droneDefs = [
+      { x: 260, y: 980, homeY: 980 }, // FL-06
+      { x: 240, y: 670, homeY: 670 }, // FL-07
+      { x: 250, y: 370, homeY: 370 }  // FL-08
     ];
 
     towers = [0, 1].map((pid) => {
@@ -632,9 +725,20 @@
         movers: movers.map((mv) => ({ ...(m ? mirrorMover(mv) : mv), vx: 0, vy: 0 })),
         wallButtons: wallButtons.map((b) => ({ ...(m ? mirrorRect(b) : b), cooldown: 0 })),
         crates: crateDefs.map((c) => {
-          const box = { x: c.x, y: c.y, w: 28, h: 28, kind: c.kind, respawn: 0 };
+          const box = { x: c.x, y: c.y, w: 28, h: 28, kind: c.kind, oneShot: c.oneShot, respawn: 0 };
           return m ? mirrorRect(box) : box;
         }),
+        drones: droneDefs.map((d) => ({
+          x: m ? VIEW_W - d.x : d.x,
+          y: d.y,
+          homeY: d.homeY,
+          vx: m ? -70 : 70,
+          alive: true,
+          mode: "patrol", // "patrol" | "lock" | "charge" | "cooldown"
+          timer: 0,
+          beepTimer: 0,
+          dir: m ? -1 : 1
+        })),
         drops: []
       };
     });
@@ -667,7 +771,6 @@
       invulnTimer: 0,
       shootPose: 0,
       shootCD: 0,
-      // Powerup states
       bombTimer: 0,
       bombTickLast: 5,
       jetTimer: 0,
@@ -691,7 +794,7 @@
   }
 
   // =========================================================================
-  // INPUT (4 movement keys + 1 dedicated Shoot button)
+  // INPUT
   // =========================================================================
   const keys = new Set();
   const BLOCK = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"]);
@@ -709,18 +812,14 @@
   function inputFor(pid) {
     if (pid === 0) {
       return {
-        left: keys.has("KeyA"),
-        right: keys.has("KeyD"),
-        jump: keys.has("KeyW"),
-        down: keys.has("KeyS"),
+        left: keys.has("KeyA"), right: keys.has("KeyD"),
+        jump: keys.has("KeyW"), down: keys.has("KeyS"),
         shoot: keys.has("KeyF") || keys.has("Space") || keys.has("KeyE")
       };
     }
     return {
-      left: keys.has("ArrowLeft"),
-      right: keys.has("ArrowRight"),
-      jump: keys.has("ArrowUp"),
-      down: keys.has("ArrowDown"),
+      left: keys.has("ArrowLeft"), right: keys.has("ArrowRight"),
+      jump: keys.has("ArrowUp"), down: keys.has("ArrowDown"),
       shoot: keys.has("KeyK") || keys.has("Comma") || keys.has("Numpad1")
     };
   }
@@ -733,7 +832,7 @@
   }
 
   // =========================================================================
-  // COMBAT, CRATES & POWERUPS
+  // GAMEPLAY UPDATES
   // =========================================================================
   function hitRect(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
@@ -759,15 +858,13 @@
     p.shootPose = 0.18;
     p.shootCD = 0.22;
 
-    // 1. Throw 5-Second Fuse Bomb
     if (p.bombTimer > 0) {
       const rem = p.bombTimer;
       const isDud = rem > 2.0;
       p.bombTimer = 0;
       shots.push({
         pid: p.id, owner: p.id, kind: "bomb", isDud, fuse: rem,
-        x: dir > 0 ? p.x + p.w + 2 : p.x - 10,
-        y: p.y + 10,
+        x: dir > 0 ? p.x + p.w + 2 : p.x - 10, y: p.y + 10,
         vx: dir * 400, vy: -120, r: 9, crossed: false
       });
       SFX.throwBomb();
@@ -775,13 +872,11 @@
       return;
     }
 
-    // 2. Launch Mortal Kombat Scorpion Cyber-Spear!
     if (p.hasSpear) {
       p.hasSpear = false;
       shots.push({
         pid: p.id, owner: p.id, kind: "spear",
-        x: dir > 0 ? p.x + p.w + 2 : p.x - 14,
-        y: p.y + 12,
+        x: dir > 0 ? p.x + p.w + 2 : p.x - 14, y: p.y + 12,
         vx: dir * 580, vy: 0, r: 9, crossed: false
       });
       SFX.spear();
@@ -789,11 +884,9 @@
       return;
     }
 
-    // 3. Standard Cyborg Pulse Shot (breaks crates + crosses barrier)
     shots.push({
       pid: p.id, owner: p.id, kind: "pulse",
-      x: dir > 0 ? p.x + p.w + 2 : p.x - 8,
-      y: p.y + 12,
+      x: dir > 0 ? p.x + p.w + 2 : p.x - 8, y: p.y + 12,
       vx: dir * 500, vy: 0, r: 6, crossed: false
     });
     SFX.shoot();
@@ -828,6 +921,89 @@
     return st.y1 + t * (st.y2 - st.y1);
   }
 
+  function updateDrones(dt) {
+    for (let pid = 0; pid < 2; pid++) {
+      const p = players[pid];
+      const pCx = p.x + p.w / 2;
+      const pCy = p.y + 12;
+
+      for (const d of towers[pid].drones) {
+        if (!d.alive) continue;
+
+        const dyToPlayer = Math.abs(pCy - d.y);
+        const dxToPlayer = pCx - d.x;
+
+        if (d.mode === "cooldown") {
+          d.timer -= dt;
+          d.y += Math.sin(gTime * 4 + d.homeY) * 18 * dt;
+          if (d.timer <= 0) d.mode = "patrol";
+        } else if (d.mode === "patrol") {
+          // Gentle patrol at home altitude until player approaches upper floor zone
+          d.x += d.vx * dt;
+          if (d.x < 46) { d.x = 46; d.vx = Math.abs(d.vx); }
+          if (d.x > VIEW_W - 46) { d.x = VIEW_W - 46; d.vx = -Math.abs(d.vx); }
+          d.y += (d.homeY + Math.sin(gTime * 3 + d.homeY) * 12 - d.y) * Math.min(1, dt * 4);
+
+          if (Math.abs(pCy - d.homeY) < 165) {
+            d.mode = "lock";
+            d.timer = 1.05;
+            d.beepTimer = 0.05;
+          }
+        } else if (d.mode === "lock") {
+          // Follow player's exact vertical level at standoff distance before attacking!
+          d.y += (pCy - d.y) * Math.min(1, dt * 7.5);
+          const standoffSide = dxToPlayer >= 0 ? -1 : 1;
+          const desiredX = Math.max(36, Math.min(VIEW_W - 36, pCx + standoffSide * 150));
+          d.x += (desiredX - d.x) * Math.min(1, dt * 4.5);
+          d.dir = dxToPlayer >= 0 ? 1 : -1;
+
+          d.beepTimer -= dt;
+          if (d.beepTimer <= 0) {
+            SFX.droneBeep();
+            d.beepTimer = 0.48;
+          }
+
+          d.timer -= dt;
+          if (d.timer <= 0) {
+            d.mode = "charge";
+            d.timer = 1.25;
+            d.dir = pCx >= d.x ? 1 : -1;
+          }
+        } else if (d.mode === "charge") {
+          // Attack horizontally on the SAME level so player has time to shoot it!
+          d.y += (pCy - d.y) * Math.min(1, dt * 3.0);
+          d.x += d.dir * 205 * dt;
+          d.timer -= dt;
+
+          if (d.x < 28 || d.x > VIEW_W - 28 || d.timer <= 0) {
+            d.mode = Math.abs(pCy - d.homeY) < 220 ? "lock" : "patrol";
+            d.timer = 0.95;
+            d.beepTimer = 0.2;
+          }
+        }
+
+        // Zap player down 1 level on touch!
+        if (d.mode !== "cooldown" && p.invulnTimer <= 0 && Math.hypot(pCx - d.x, pCy - d.y) < 22) {
+          p.vy = 235;
+          p.vx = (pCx >= d.x ? 1 : -1) * 120;
+          p.jetTimer = 0;
+          p.onGround = false;
+          p.standingMover = null;
+          p.dropTimer = 0.54; // drops down 1 level through ledges!
+          p.stunTimer = 0.48;
+          p.invulnTimer = 1.4;
+          shake = 0.22;
+          SFX.droneZap();
+          spawnSpark(pid, pCx, pCy, "#38f4ff", 14, 210, 220, 3);
+          spawnSpark(pid, pCx, pCy, "#ffffff", 10, 180, 120, 2);
+          d.mode = "cooldown";
+          d.timer = 1.5;
+          d.x += (d.x > pCx ? 36 : -36);
+        }
+      }
+    }
+  }
+
   function updatePlayer(p, dt) {
     const t = towers[p.id];
     const opp = players[1 - p.id];
@@ -849,7 +1025,6 @@
     if (p.upLockTimer > 0) p.upLockTimer -= dt;
     if (jPress) p.jumpBuf = 0.11;
 
-    // 5-second Bomb Fuse countdown while held
     if (p.bombTimer > 0) {
       p.bombTimer -= dt;
       const step = p.bombTimer <= 2.0 ? Math.ceil(p.bombTimer * 4) : Math.ceil(p.bombTimer);
@@ -879,7 +1054,6 @@
       p.vx *= 0.90;
     }
 
-    // Jetpack Thrust (~3 floors up = 960px over 1.72s!)
     if (p.jetTimer > 0 && !lockedOut) {
       p.jetTimer -= dt;
       p.vy = -560;
@@ -890,7 +1064,6 @@
       }
       if (Math.floor(gTime * 16) !== Math.floor((gTime - dt) * 16)) SFX.jet();
     } else {
-      // Drop through ledges
       if (p.onGround && inp.down && !lockedOut) {
         p.dropTimer = 0.22;
         p.onGround = false;
@@ -912,7 +1085,6 @@
       p.vy = Math.min(MAX_FALL, p.vy + GRAVITY * dt);
     }
 
-    // Move X + Solid walls
     p.x += p.vx * dt;
     for (const s of t.solids) {
       if (hitRect(p, s)) {
@@ -922,7 +1094,6 @@
       }
     }
 
-    // Move Y + Solids + Lock Barrier + Stairs + Ledges + Movers
     const prevBot = p.y + p.h;
     p.y += p.vy * dt;
     p.onGround = false;
@@ -986,7 +1157,6 @@
       }
     }
 
-    // Center-Wall Lock Buttons -> 2s head-start lock on rival
     for (const wb of t.wallButtons) {
       if (wb.cooldown > 0) { wb.cooldown -= dt; continue; }
       const pad = { x: wb.x - 4, y: wb.y - 2, w: wb.w + 8, h: wb.h + 4 };
@@ -1000,10 +1170,10 @@
       }
     }
 
-    // Crate timers & Dropped Powerup Pickups
     for (const c of t.crates) {
-      if (c.respawn > 0) c.respawn -= dt;
+      if (!c.oneShot && c.respawn > 0) c.respawn -= dt;
     }
+
     for (let i = t.drops.length - 1; i >= 0; i--) {
       const d = t.drops[i];
       d.life -= dt;
@@ -1029,7 +1199,6 @@
       }
     }
 
-    // Glass Ceiling Win Check
     if (p.y <= GLASS_Y + GLASS_H - 4) {
       triggerWin(p);
     }
@@ -1068,7 +1237,6 @@
       const target = players[h.pid];
       const wallX = h.slamDir > 0 ? VIEW_W - 16 - target.w : 16;
 
-      // Yank target violently toward the outer wall!
       target.jetTimer = 0;
       target.onGround = false;
       target.standingMover = null;
@@ -1083,7 +1251,7 @@
         target.x = wallX;
         target.vx = -h.slamDir * 60;
         target.vy = 80;
-        target.dazeTimer = 3.0; // DAZED for 3 full seconds!
+        target.dazeTimer = 3.0;
         target.invulnTimer = 1.0;
         shake = 0.42;
         hitstop = 0.07;
@@ -1111,16 +1279,34 @@
         particles.push({ pid: s.pid, x: s.x, y: s.y, vx: 0, vy: 0, col, sz: s.kind === "pulse" ? 2 : 4, life: 0.14, grav: 0 });
       }
 
-      // Break shootable crates on shooter's own tower!
       if (!s.crossed && (s.kind === "pulse" || s.kind === "spear")) {
+        // 1) Shoot Hunter Drones in shooter's tower!
+        let hitDrone = false;
+        for (const d of towers[s.pid].drones) {
+          if (!d.alive) continue;
+          if (Math.hypot(s.x - d.x, s.y - d.y) < 16 + s.r) {
+            d.alive = false;
+            SFX.dronePop();
+            spawnSpark(s.pid, d.x, d.y, "#38f4ff", 14, 210, 260, 3);
+            spawnSpark(s.pid, d.x, d.y, "#ffe858", 8, 160, 200, 2);
+            if (s.kind === "pulse") {
+              shots.splice(i, 1);
+              hitDrone = true;
+            }
+            break;
+          }
+        }
+        if (hitDrone) continue;
+
+        // 2) Shoot Tech Crates in shooter's tower!
         let broke = false;
         for (const c of towers[s.pid].crates) {
           if (c.respawn > 0) continue;
           if (hitRect({ x: s.x - s.r, y: s.y - s.r, w: s.r * 2, h: s.r * 2 }, c)) {
-            c.respawn = 13.0;
+            c.respawn = c.oneShot ? 99999 : 13.0;
             SFX.crate();
             spawnSpark(s.pid, c.x + 14, c.y + 14, "#68b8e8", 12, 180, 320, 3);
-            towers[s.pid].drops.push({ x: c.x + 14, y: c.y + 14, kind: c.kind, life: 12.0 });
+            towers[s.pid].drops.push({ x: c.x + 14, y: c.y + 14, kind: c.kind, life: c.oneShot ? 9999 : 12.0 });
             if (s.kind === "pulse") {
               shots.splice(i, 1);
               broke = true;
@@ -1139,15 +1325,9 @@
           const shooter = players[s.pid];
           const screenY = Math.max(24, Math.min(H - 24, s.y - shooter.camY));
           warps.push({
-            targetPid: 1 - s.pid,
-            owner: s.owner,
-            kind: s.kind,
-            isDud: s.isDud,
-            fuse: s.fuse,
-            screenY,
-            vx: s.vx * 0.94,
-            vy: s.vy,
-            timer: 0.09
+            targetPid: 1 - s.pid, owner: s.owner, kind: s.kind,
+            isDud: s.isDud, fuse: s.fuse, screenY,
+            vx: s.vx * 0.94, vy: s.vy, timer: 0.09
           });
           SFX.warp();
           shots.splice(i, 1);
@@ -1155,11 +1335,8 @@
         }
 
         if (hitOuter) {
-          if (s.kind === "bomb" && !s.isDud) {
-            explodeBomb(s.pid, s.x, s.y, s.pid === 0 ? 1 : -1);
-          } else {
-            spawnSpark(s.pid, s.x, s.y, "#78a8d0", 5, 110, 200, 2);
-          }
+          if (s.kind === "bomb" && !s.isDud) explodeBomb(s.pid, s.x, s.y, s.pid === 0 ? 1 : -1);
+          else spawnSpark(s.pid, s.x, s.y, "#78a8d0", 5, 110, 200, 2);
           shots.splice(i, 1);
           continue;
         }
@@ -1200,7 +1377,6 @@
         } else if (s.kind === "spear") {
           const box = { x: s.x - 10, y: s.y - 8, w: 20, h: 16 };
           if (target.invulnTimer <= 0 && hitRect(box, target)) {
-            // Latch Scorpion Spear & slam rival into far wall!
             hooks.push({ pid: s.pid, slamDir: pushDir, anchorX: pushDir > 0 ? 12 : VIEW_W - 12 });
             SFX.spear();
             shots.splice(i, 1);
@@ -1208,7 +1384,6 @@
           }
           if (s.x < -16 || s.x > VIEW_W + 16) shots.splice(i, 1);
         } else {
-          // Standard Cyborg Pulse Shot
           const box = { x: s.x - s.r, y: s.y - s.r, w: s.r * 2, h: s.r * 2 };
           if (target.invulnTimer <= 0 && hitRect(box, target)) {
             target.vx = pushDir * 175;
@@ -1310,7 +1485,6 @@
   }
 
   function drawCyberSkyline(pid, camY) {
-    // Rich 16-bit SNES multi-tone atmospheric gradient (Perfect Dark / Blade Runner)
     const sky = ctx.createLinearGradient(0, 0, 0, H);
     sky.addColorStop(0, "#050712");
     sky.addColorStop(0.45, "#09182c");
@@ -1319,7 +1493,6 @@
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, VIEW_W, H);
 
-    // Sweeping searchlight beam
     const sweep = Math.sin(gTime * 0.45 + pid * 1.5) * 140;
     ctx.fillStyle = "rgba(48, 210, 255, 0.045)";
     ctx.beginPath();
@@ -1329,7 +1502,6 @@
     ctx.closePath();
     ctx.fill();
 
-    // Distant futuristic brutalist megastructures
     const widths = [52, 74, 44, 86, 58, 68, 48, 76];
     const heights = [210, 320, 170, 360, 240, 290, 190, 330];
     let bx = 8;
@@ -1339,11 +1511,9 @@
       const topY = H - bh;
       ctx.fillStyle = "#081224";
       ctx.fillRect(bx, topY, bw - 4, bh);
-      // Edge rim light
       ctx.fillStyle = "#163458";
       ctx.fillRect(bx, topY, 2, bh);
 
-      // Amber & cyan pixel window grids
       for (let wy = topY + 14; wy < H - 16; wy += 14) {
         if ((i + wy) % 3 === 0) continue;
         ctx.fillStyle = (wy + i * 7) % 5 === 0 ? "rgba(255, 168, 48, 0.45)" : "rgba(48, 224, 255, 0.25)";
@@ -1353,7 +1523,6 @@
       bx += bw;
     }
 
-    // Subtle rain inside tower backdrop
     ctx.strokeStyle = "rgba(96, 208, 255, 0.14)";
     ctx.lineWidth = 1;
     for (let i = 0; i < 24; i++) {
@@ -1365,7 +1534,6 @@
       ctx.stroke();
     }
 
-    // Clean Floor Markers etched on structural beam
     ctx.font = "bold 10px monospace";
     for (let f = 0; f < FLOOR_COUNT; f++) {
       const fy = GROUND_Y - f * FLOOR_H - 10 - camY;
@@ -1392,8 +1560,6 @@
       g.addColorStop(1, "#0a1120");
       ctx.fillStyle = g;
       ctx.fillRect(r.x, y, r.w, r.h);
-
-      // Glowing fiber-optic strip
       ctx.fillStyle = "#1890c0";
       ctx.fillRect(r.x + (r.x === 0 ? r.w - 3 : 1), y, 2, r.h);
     } else {
@@ -1411,10 +1577,8 @@
   function drawLedge(r, camY) {
     const y = (r.y - camY) | 0;
     if (y + r.h < -10 || y > H + 10) return;
-    // 16-bit SNES shaded metallic beam
     ctx.fillStyle = "#060c18";
     ctx.fillRect(r.x - 1, y - 1, r.w + 2, r.h + 2);
-
     const g = ctx.createLinearGradient(0, y, 0, y + r.h);
     g.addColorStop(0, "#7cd8ff");
     g.addColorStop(0.22, "#2c5e90");
@@ -1422,8 +1586,6 @@
     g.addColorStop(1, "#0c182c");
     ctx.fillStyle = g;
     ctx.fillRect(r.x, y, r.w, r.h);
-
-    // Subtle tech vents
     ctx.fillStyle = "#0b1a30";
     for (let gx = r.x + 8; gx < r.x + r.w - 10; gx += 14) {
       ctx.fillRect(gx, y + 6, 8, 4);
@@ -1435,15 +1597,12 @@
     if (y + mv.h < -10 || y > H + 10) return;
     ctx.fillStyle = "#080c14";
     ctx.fillRect(mv.x - 1, y - 1, mv.w + 2, mv.h + 2);
-
     const g = ctx.createLinearGradient(0, y, 0, y + mv.h);
     g.addColorStop(0, "#ffe060");
     g.addColorStop(0.25, "#c87018");
     g.addColorStop(1, "#48220c");
     ctx.fillStyle = g;
     ctx.fillRect(mv.x, y, mv.w, mv.h);
-
-    // Hover thruster glow
     const f = Math.floor(gTime * 18) % 2 === 0;
     ctx.fillStyle = f ? "#38f8ff" : "#0098d8";
     ctx.fillRect(mv.x + 8, y + mv.h, 12, f ? 5 : 2);
@@ -1454,7 +1613,6 @@
     const y1 = st.y1 - camY;
     const y2 = st.y2 - camY;
     if (Math.max(y1, y2) < -20 || Math.min(y1, y2) > H + 20) return;
-
     const steps = 10;
     const dx = (st.x2 - st.x1) / steps;
     const dy = (st.y2 - st.y1) / steps;
@@ -1491,7 +1649,6 @@
     if (y + wb.h < -10 || y > H + 10) return;
     const ready = wb.cooldown <= 0;
     const onRight = pid === 0;
-
     ctx.fillStyle = "#14243e";
     ctx.fillRect(wb.x, y, wb.w, wb.h);
     const padX = onRight ? wb.x - 4 : wb.x + 4;
@@ -1508,20 +1665,16 @@
     if (c.respawn > 0) return;
     const y = (c.y - camY) | 0;
     if (y + c.h < -10 || y > H + 10) return;
-
     const ledCol = c.kind === "bomb" ? "#ffa828" : c.kind === "jet" ? "#38f4ff" : "#ff3058";
-    // Titanium crate body
     ctx.fillStyle = "#080c14";
     ctx.fillRect(c.x - 1, y - 1, c.w + 2, c.h + 2);
     const g = ctx.createLinearGradient(c.x, y, c.x, y + c.h);
-    g.addColorStop(0, "#4e6888");
+    g.addColorStop(0, c.kind === "jet" ? "#4080a8" : "#4e6888");
     g.addColorStop(1, "#1c283c");
     ctx.fillStyle = g;
     ctx.fillRect(c.x, y, c.w, c.h);
-    // Recessed inner panel
     ctx.fillStyle = "#101a28";
     ctx.fillRect(c.x + 4, y + 4, c.w - 8, c.h - 8);
-    // Glowing item LED cross
     ctx.fillStyle = ledCol;
     ctx.fillRect(c.x + 8, y + 12, c.w - 16, 4);
     ctx.fillRect(c.x + 12, y + 8, 4, c.h - 16);
@@ -1531,21 +1684,37 @@
     const bob = Math.sin(gTime * 6 + d.x) * 3;
     const y = (d.y + bob - camY) | 0;
     if (y < -20 || y > H + 20) return;
-
-    // Soft glowing aura
     ctx.fillStyle = d.kind === "bomb" ? "rgba(255, 168, 40, 0.22)"
-      : d.kind === "jet" ? "rgba(56, 244, 255, 0.22)"
+      : d.kind === "jet" ? "rgba(56, 244, 255, 0.25)"
       : "rgba(255, 48, 88, 0.22)";
     ctx.beginPath();
     ctx.arc(d.x, y, 14, 0, Math.PI * 2);
     ctx.fill();
 
-    if (d.kind === "bomb") {
-      ctx.drawImage(BOMB_IMG, (d.x - 10) | 0, (y - 10) | 0);
-    } else if (d.kind === "jet") {
-      ctx.drawImage(JET_IMG, (d.x - 12) | 0, (y - 8) | 0);
-    } else {
-      ctx.drawImage(SPEAR_IMG_R, (d.x - 12) | 0, (y - 7) | 0);
+    if (d.kind === "bomb") ctx.drawImage(BOMB_IMG, (d.x - 10) | 0, (y - 10) | 0);
+    else if (d.kind === "jet") ctx.drawImage(JET_IMG, (d.x - 12) | 0, (y - 8) | 0);
+    else ctx.drawImage(SPEAR_IMG_R, (d.x - 12) | 0, (y - 7) | 0);
+  }
+
+  function drawDrones(pid, camY) {
+    for (const d of towers[pid].drones) {
+      if (!d.alive) continue;
+      const y = (d.y - camY) | 0;
+      if (y < -30 || y > H + 30) continue;
+
+      const alert = d.mode === "lock" || d.mode === "charge";
+      // Subtle lock-on laser sightline when on same level!
+      if (d.mode === "lock" && Math.floor(gTime * 14) % 2 === 0) {
+        ctx.strokeStyle = "rgba(255, 48, 88, 0.35)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(d.x, y);
+        ctx.lineTo(players[pid].x + PW / 2, y);
+        ctx.stroke();
+      }
+
+      const img = alert && Math.floor(gTime * 12) % 2 === 0 ? DRONE_ALERT_IMG : DRONE_PATROL_IMG;
+      ctx.drawImage(img, (d.x - 11) | 0, (y - 11) | 0);
     }
   }
 
@@ -1588,12 +1757,8 @@
     const py = (p.y - 2 - camY) | 0;
     ctx.drawImage(img, (p.x - 3) | 0, py);
 
-    // Jetpack pack visual while active
-    if (p.jetTimer > 0) {
-      ctx.drawImage(JET_IMG, (p.x - 1) | 0, py + 12);
-    }
+    if (p.jetTimer > 0) ctx.drawImage(JET_IMG, (p.x - 1) | 0, py + 12);
 
-    // Dazed 3-second cyber-circuit sparks
     if (p.dazeTimer > 0) {
       ctx.fillStyle = "#ffe858";
       const ox = Math.sin(gTime * 16) * 11;
@@ -1601,7 +1766,6 @@
       ctx.fillRect((p.x + p.w / 2 - ox) | 0, py - 9, 4, 4);
     }
 
-    // Live 5-second bomb fuse above carrier
     if (p.bombTimer > 0) {
       const hot = p.bombTimer <= 2.0;
       const bImg = hot && Math.floor(gTime * 16) % 2 === 0 ? BOMB_HOT_IMG : BOMB_IMG;
@@ -1618,7 +1782,6 @@
       const target = players[h.pid];
       const ty = (target.y + 16 - camY) | 0;
       const tx = (target.x + target.w / 2) | 0;
-      // Glowing Scorpion Chain from barrier entry to target!
       ctx.strokeStyle = "#ffe060";
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -1671,7 +1834,6 @@
     }
   }
 
-  // Minimal clean HUD during gameplay (NO info text!)
   function drawMinimalHUD(pid, p) {
     const hx = pid === 0 ? 20 : VIEW_W - 178;
     const hy = 8;
@@ -1688,7 +1850,6 @@
     ctx.fillStyle = "#e8f8ff";
     ctx.fillText(`FL-0${fl + 1}`, hx + 32, hy + 19);
 
-    // Compact equipped icon
     if (p.bombTimer > 0) {
       ctx.fillStyle = p.bombTimer <= 2.0 ? "#ffe848" : "#ff9830";
       ctx.fillText(`BOMB ${p.bombTimer.toFixed(1)}`, hx + 80, hy + 19);
@@ -1726,6 +1887,7 @@
 
     drawGlassCeiling(pid, camY);
     drawUpLockBarrier(p, camY);
+    drawDrones(pid, camY);
     drawHooks(pid, camY);
     drawPlayer(p, camY);
 
@@ -1772,10 +1934,9 @@
   }
 
   // =========================================================================
-  // OPENING BLADE RUNNER CITY TITLE SCENE (All Info Here!)
+  // OPENING BLADE RUNNER CITY TITLE SCENE
   // =========================================================================
   function drawBladeRunnerOpening() {
-    // Toxic amber-teal night sky
     const g = ctx.createLinearGradient(0, 0, 0, H);
     g.addColorStop(0, "#050712");
     g.addColorStop(0.45, "#0b1a2e");
@@ -1784,21 +1945,16 @@
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
 
-    // Sweeping Tyrell-style searchlights
     const s1 = Math.sin(gTime * 0.5) * 220;
     const s2 = Math.cos(gTime * 0.38) * 240;
     ctx.fillStyle = "rgba(80, 220, 255, 0.06)";
-    ctx.beginPath();
-    ctx.moveTo(220, H); ctx.lineTo(220 + s1 - 90, 0); ctx.lineTo(220 + s1 + 90, 0); ctx.closePath(); ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(740, H); ctx.lineTo(740 + s2 - 90, 0); ctx.lineTo(740 + s2 + 90, 0); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(220, H); ctx.lineTo(220 + s1 - 90, 0); ctx.lineTo(220 + s1 + 90, 0); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(740, H); ctx.lineTo(740 + s2 - 90, 0); ctx.lineTo(740 + s2 + 90, 0); ctx.closePath(); ctx.fill();
 
-    // Giant sloped pyramidal megastructure in far center
     ctx.fillStyle = "#080f1e";
     ctx.beginPath();
     ctx.moveTo(260, H); ctx.lineTo(380, 120); ctx.lineTo(580, 120); ctx.lineTo(700, H); ctx.closePath();
     ctx.fill();
-    // Grid lights on megastructure
     for (let y = 150; y < H - 40; y += 18) {
       for (let x = 350; x < 610; x += 26) {
         if ((x + y) % 5 === 0) {
@@ -1808,12 +1964,9 @@
       }
     }
 
-    // Foreground left & right cyber skyscrapers with neon kanji/billboards
     const towersFG = [
-      { x: 0,   w: 165, y: 80  },
-      { x: 150, w: 110, y: 190 },
-      { x: 700, w: 120, y: 160 },
-      { x: 805, w: 155, y: 60  }
+      { x: 0, w: 165, y: 80 }, { x: 150, w: 110, y: 190 },
+      { x: 700, w: 120, y: 160 }, { x: 805, w: 155, y: 60 }
     ];
     for (const tw of towersFG) {
       ctx.fillStyle = "#050914";
@@ -1827,7 +1980,6 @@
       }
     }
 
-    // Glowing vertical neon billboards
     ctx.fillStyle = "#061824";
     ctx.fillRect(118, 120, 26, 170);
     ctx.strokeStyle = "#00f0ff";
@@ -1844,7 +1996,6 @@
     ctx.fillStyle = "#ff6888";
     ["A", "P", "E", "X"].forEach((ch, idx) => ctx.fillText(ch, 830, 144 + idx * 32));
 
-    // Flying hover-spinners with light trails
     for (const sp of spinners) {
       ctx.fillStyle = sp.col;
       ctx.fillRect(sp.x | 0, sp.y | 0, sp.size * 3, sp.size);
@@ -1852,66 +2003,63 @@
       ctx.fillRect((sp.x + (sp.vx > 0 ? sp.size * 2 : 0)) | 0, sp.y | 0, 2, 2);
     }
 
-    // Diagonal cyber-rain across the city
     ctx.strokeStyle = "rgba(120, 224, 255, 0.25)";
     ctx.lineWidth = 1;
     for (const r of rainDrops) {
-      ctx.beginPath();
-      ctx.moveTo(r.x, r.y);
-      ctx.lineTo(r.x - 3, r.y + r.len);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(r.x, r.y); ctx.lineTo(r.x - 3, r.y + r.len); ctx.stroke();
     }
 
-    // Perfect Dark style translucent glass mission briefing panel
-    ctx.fillStyle = "rgba(6, 14, 28, 0.86)";
-    ctx.fillRect(180, 68, W - 360, H - 126);
+    ctx.fillStyle = "rgba(6, 14, 28, 0.88)";
+    ctx.fillRect(172, 56, W - 344, H - 108);
     ctx.strokeStyle = "#28c8f0";
     ctx.lineWidth = 2;
-    ctx.strokeRect(180, 68, W - 360, H - 126);
+    ctx.strokeRect(172, 56, W - 344, H - 108);
 
     ctx.textAlign = "center";
     ctx.font = "bold 36px monospace";
     ctx.fillStyle = "#48f4ff";
-    ctx.fillText("SECTOR-9 // BREACH", W / 2, 120);
+    ctx.fillText("SECTOR-9 // BREACH", W / 2, 108);
 
     ctx.font = "bold 13px monospace";
     ctx.fillStyle = "#ff9838";
-    ctx.fillText("16-BIT CYBORG TOWER RACE", W / 2, 146);
+    ctx.fillText("16-BIT CYBORG TOWER RACE", W / 2, 134);
 
     ctx.textAlign = "left";
     ctx.font = "13px monospace";
     ctx.fillStyle = "#d0f0ff";
-    ctx.fillText("Climb 8 floors, shoot tech crates & shatter the Glass Ceiling first!", 214, 184);
+    ctx.fillText("Climb 8 floors, shoot tech crates & shatter the Glass Ceiling first!", 204, 170);
 
-    // Crate Item Icons + Descriptions
-    ctx.drawImage(BOMB_IMG, 224, 212);
+    ctx.drawImage(BOMB_IMG, 214, 194);
     ctx.fillStyle = "#ffc048";
-    ctx.fillText("5s FUSE BOMB: Cook to <2s to blast rival -2 FLOORS (early = DUD)", 256, 226);
+    ctx.fillText("5s FUSE BOMB: Cook to <2s to blast rival -2 FLOORS (early = DUD)", 248, 208);
 
-    ctx.drawImage(JET_IMG, 222, 248);
+    ctx.drawImage(JET_IMG, 212, 228);
     ctx.fillStyle = "#58f4ff";
-    ctx.fillText("JETPACK: Boost straight up 3 FULL LEVELS!", 256, 260);
+    ctx.fillText("ONE JETPACK CRATE (FL-04 Side Pit): Boosts straight up 3 FLOORS!", 248, 240);
 
-    ctx.drawImage(SPEAR_IMG_R, 222, 284);
+    ctx.drawImage(SPEAR_IMG_R, 212, 262);
     ctx.fillStyle = "#ff5878";
-    ctx.fillText("CYBER-SPEAR: Yanks rival into the wall & leaves them DAZED 3s!", 256, 296);
+    ctx.fillText("CYBER-SPEAR: Yanks rival into the wall & leaves them DAZED 3s!", 248, 274);
+
+    ctx.drawImage(DRONE_ALERT_IMG, 212, 294);
+    ctx.fillStyle = "#98e8ff";
+    ctx.fillText("HUNTER DRONES (Top 3 Floors): Shoot before they zap you down 1 level!", 248, 308);
 
     ctx.fillStyle = "#ffe868";
-    ctx.fillText("WALL LOCK BUTTONS: Freeze rival's upward climb for 2s!", 256, 330);
+    ctx.fillText("WALL LOCK BUTTONS: Freeze rival's upward climb for 2s!", 248, 338);
 
-    // Controls Box
     ctx.fillStyle = "rgba(12, 28, 48, 0.9)";
-    ctx.fillRect(212, 356, W - 424, 72);
+    ctx.fillRect(204, 360, W - 408, 70);
     ctx.strokeStyle = "#1c6898";
     ctx.lineWidth = 1;
-    ctx.strokeRect(212, 356, W - 424, 72);
+    ctx.strokeRect(204, 360, W - 408, 70);
 
     ctx.textAlign = "center";
     ctx.font = "bold 13px monospace";
     ctx.fillStyle = "#58f4ff";
-    ctx.fillText("P1 (BLUE):   W Jump  |  A/D Walk  |  S Drop  |  F Shoot", W / 2, 384);
+    ctx.fillText("P1 (BLUE):   W Jump  |  A/D Walk  |  S Drop  |  F Shoot", W / 2, 386);
     ctx.fillStyle = "#ff6888";
-    ctx.fillText("P2 (RED):    ↑ Jump  |  ←/→ Walk  |  ↓ Drop  |  K Shoot", W / 2, 410);
+    ctx.fillText("P2 (RED):    ↑ Jump  |  ←/→ Walk  |  ↓ Drop  |  K Shoot", W / 2, 412);
 
     if (Math.floor(gTime * 3) % 2 === 0) {
       ctx.font = "bold 19px monospace";
@@ -1975,6 +2123,7 @@
         if (countdown <= 0) state = "playing";
       } else if (state === "playing") {
         updateMovers(dt);
+        updateDrones(dt);
         updatePlayer(players[0], dt);
         if (state === "playing") updatePlayer(players[1], dt);
         updateHooks(dt);
@@ -2010,10 +2159,21 @@
     requestAnimationFrame(loop);
   }
 
+  const btnMusic = document.getElementById("btnMusic");
   const btnSound = document.getElementById("btnSound");
   const btnRestart = document.getElementById("btnRestart");
 
+  btnMusic.addEventListener("click", () => {
+    ac();
+    musicOn = !musicOn;
+    if (musicGain) musicGain.gain.value = musicOn ? 0.52 : 0;
+    btnMusic.textContent = musicOn ? "MUSIC: ON" : "MUSIC: OFF";
+    btnMusic.classList.toggle("on", musicOn);
+    btnMusic.blur();
+  });
+
   btnSound.addEventListener("click", () => {
+    ac();
     soundOn = !soundOn;
     btnSound.textContent = soundOn ? "SFX: ON" : "SFX: OFF";
     btnSound.classList.toggle("on", soundOn);
@@ -2021,6 +2181,7 @@
   });
 
   btnRestart.addEventListener("click", () => {
+    ac();
     startCountdown();
     btnRestart.blur();
   });
