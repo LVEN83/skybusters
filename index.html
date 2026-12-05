@@ -1,0 +1,2033 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SECTOR-9 // GLASS CEILING — 16-Bit Cyber Tower Duel</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #03050c;
+      color: #d8f4ff;
+      font-family: "Courier New", Courier, monospace;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    #shell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    #toolbar {
+      width: 960px;
+      max-width: 96vw;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 10px;
+      background: #07101f;
+      border: 1px solid #1e5278;
+      font-size: 11px;
+      color: #78c8e8;
+    }
+    .btns { display: flex; gap: 8px; }
+    button {
+      font-family: "Courier New", Courier, monospace;
+      font-weight: bold;
+      font-size: 11px;
+      cursor: pointer;
+      background: #0d223c;
+      color: #b8f0ff;
+      border: 1px solid #2c88b8;
+      padding: 3px 10px;
+    }
+    button:hover { background: #163860; }
+    button.on { background: #0a5878; border-color: #58f0ff; color: #ffffff; }
+    canvas {
+      display: block;
+      width: 960px;
+      height: 600px;
+      max-width: 96vw;
+      max-height: calc(100vh - 46px);
+      aspect-ratio: 960 / 600;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      border: 2px solid #2878a8;
+      box-shadow: 0 0 36px rgba(0, 190, 255, 0.18);
+      background: #040710;
+    }
+  </style>
+</head>
+<body>
+  <div id="shell">
+    <div id="toolbar">
+      <span>SECTOR-9 // CYBER-TOWER DUEL</span>
+      <div class="btns">
+        <button id="btnSound" class="on">SFX: ON</button>
+        <button id="btnRestart">RESTART (R)</button>
+      </div>
+      <span>16-BIT SNES EDITION</span>
+    </div>
+    <canvas id="game" width="960" height="600"></canvas>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+
+  // 16-bit SNES widescreen layout
+  const W = 960;
+  const H = 600;
+  const BARRIER_W = 20;
+  const VIEW_W = (W - BARRIER_W) / 2; // 470
+  const P1_VX = 0;
+  const BARRIER_X = VIEW_W;           // 470
+  const P2_VX = VIEW_W + BARRIER_W;   // 490
+
+  // Platformer physics
+  const GRAVITY = 1360;
+  const JUMP_VEL = -535;
+  const MOVE_SPEED = 240;
+  const MAX_FALL = 690;
+  const PW = 22;
+  const PH = 34;
+
+  // World: 8 Named Floors x 320px + Ground + Glass Summit
+  const FLOOR_H = 320;
+  const FLOOR_COUNT = 8;
+  const TOP_H = 220;
+  const GROUND_Y = TOP_H + FLOOR_COUNT * FLOOR_H + 10; // 2790
+  const WORLD_H = GROUND_Y + 90; // 2880
+  const GLASS_Y = 122;
+  const GLASS_H = 14;
+
+  const FLOOR_NAMES = [
+    "FL-01: SUB-LEVEL",
+    "FL-02: CONDUIT STAIRS",
+    "FL-03: NEON GIRDERS",
+    "FL-04: CORE SHAFT",
+    "FL-05: TRANSIT SPAN",
+    "FL-06: TURBINE BAY",
+    "FL-07: SKY CATWALK",
+    "FL-08: APEX ROOF"
+  ];
+
+  // =========================================================================
+  // WEBAUDIO SYNTH (SNES Cyborg + Sci-Fi SFX)
+  // =========================================================================
+  let audioCtx = null;
+  let soundOn = true;
+
+  function ac() {
+    if (!soundOn) return null;
+    if (!audioCtx) {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (C) audioCtx = new C();
+    }
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    return audioCtx;
+  }
+
+  function tone(f1, f2, dur, type = "square", vol = 0.06, delay = 0) {
+    const a = ac();
+    if (!a) return;
+    const t = a.currentTime + delay;
+    const o = a.createOscillator();
+    const g = a.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f1, t);
+    if (f2 !== f1) o.frequency.exponentialRampToValueAtTime(Math.max(25, f2), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g);
+    g.connect(a.destination);
+    o.start(t);
+    o.stop(t + dur + 0.01);
+  }
+
+  function noise(dur, vol = 0.1, delay = 0) {
+    const a = ac();
+    if (!a) return;
+    const n = Math.floor(a.sampleRate * dur);
+    const buf = a.createBuffer(1, n, a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const s = a.createBufferSource();
+    s.buffer = buf;
+    const g = a.createGain();
+    g.gain.value = vol;
+    s.connect(g);
+    g.connect(a.destination);
+    s.start(a.currentTime + delay);
+  }
+
+  // Metallic robotic FM-like Cyborg pain / servo glitch SFX
+  function cyborgPainSFX(heavy = false) {
+    const a = ac();
+    if (!a) return;
+    const t = a.currentTime;
+    const dur = heavy ? 0.34 : 0.20;
+    const car = a.createOscillator();
+    const mod = a.createOscillator();
+    const modGain = a.createGain();
+    const outGain = a.createGain();
+
+    car.type = "sawtooth";
+    mod.type = "square";
+    car.frequency.setValueAtTime(heavy ? 240 : 320, t);
+    car.frequency.exponentialRampToValueAtTime(62, t + dur);
+    mod.frequency.setValueAtTime(88, t);
+    mod.frequency.linearRampToValueAtTime(28, t + dur);
+    modGain.gain.setValueAtTime(160, t);
+
+    outGain.gain.setValueAtTime(heavy ? 0.11 : 0.08, t);
+    outGain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    mod.connect(modGain);
+    modGain.connect(car.frequency);
+    car.connect(outGain);
+    outGain.connect(a.destination);
+
+    car.start(t);
+    mod.start(t);
+    car.stop(t + dur + 0.01);
+    mod.stop(t + dur + 0.01);
+    noise(0.12, heavy ? 0.11 : 0.06);
+  }
+
+  const SFX = {
+    jump()     { tone(260, 560, 0.09, "triangle", 0.06); },
+    shoot()    { tone(920, 240, 0.09, "sawtooth", 0.05); },
+    crate()    { noise(0.10, 0.09); tone(280, 120, 0.10, "square", 0.06); },
+    pickup()   { tone(520, 1040, 0.08, "square", 0.06); tone(780, 1320, 0.09, "triangle", 0.06, 0.06); },
+    jet()      { noise(0.08, 0.05); tone(120, 190, 0.08, "sawtooth", 0.04); },
+    spear()    { tone(680, 1480, 0.12, "sawtooth", 0.07); tone(220, 440, 0.14, "square", 0.06, 0.03); },
+    slam()     { noise(0.28, 0.16); tone(140, 40, 0.28, "sawtooth", 0.12); cyborgPainSFX(true); },
+    tick(hot)  { tone(hot ? 1050 : 640, hot ? 1050 : 640, 0.035, "square", hot ? 0.05 : 0.03); },
+    throwBomb(){ tone(440, 180, 0.14, "triangle", 0.08); },
+    dud()      { tone(200, 85, 0.14, "triangle", 0.06); },
+    warp()     { tone(380, 1180, 0.09, "triangle", 0.06); },
+    hit()      { cyborgPainSFX(false); },
+    boom()     { noise(0.36, 0.17); tone(150, 38, 0.34, "sawtooth", 0.11); cyborgPainSFX(true); },
+    lockBtn()  { tone(260, 680, 0.08, "square", 0.07); tone(680, 320, 0.13, "square", 0.06, 0.07); },
+    ready(go) {
+      if (go) { tone(523, 523, 0.08, "square", 0.07); tone(784, 1046, 0.20, "square", 0.08, 0.07); }
+      else    { tone(440, 440, 0.10, "square", 0.05); }
+    },
+    win() {
+      noise(0.38, 0.14);
+      tone(1200, 340, 0.22, "square", 0.07);
+      tone(523, 523, 0.11, "square", 0.07, 0.22);
+      tone(659, 659, 0.11, "square", 0.07, 0.33);
+      tone(784, 784, 0.11, "square", 0.07, 0.44);
+      tone(1046, 1046, 0.35, "square", 0.09, 0.55);
+    }
+  };
+
+  // =========================================================================
+  // 16-BIT SNES CYBORG SPRITES (14x20 matrix @ 2x -> 28x40 shaded sprites)
+  // =========================================================================
+  const PAL_CYBORG1 = {
+    ".": null,
+    K: "#060b14", // deep obsidian outline
+    A: "#16263a", // dark titanium armor
+    B: "#2e4e72", // mid steel-slate
+    H: "#6c9ec4", // bright chrome highlight
+    V: "#00f0ff", // neon cyan cyber visor & core
+    W: "#d8ffff", // optic white glint
+    G: "#263648", // joint gunmetal
+    E: "#ff9820"  // thruster/accent
+  };
+
+  const PAL_CYBORG2 = {
+    ".": null,
+    K: "#10060c",
+    A: "#2a1420", // dark crimson-obsidian armor
+    B: "#5a2438", // mid gunmetal-burgundy
+    H: "#a65874", // metallic rose-chrome highlight
+    V: "#ff2858", // neon crimson cyber visor & core
+    W: "#ffe8a0", // optic amber glint
+    G: "#3c2230",
+    E: "#38f0ff"
+  };
+
+  const CYBORG_FRAMES = {
+    idle: [
+      ".....KKKKK....",
+      "....KAHHHAK...",
+      "...KAAVVVVAK..",
+      "...KAVWWWWVK..",
+      "...KAAABBBAAK.",
+      "....KKGGGGKK..",
+      "..KKHHBBBBHHK.",
+      ".KHHBAVVVABHK.",
+      ".KBBKAVVVAKBK.",
+      ".KGGKBBBBBGWK.",
+      ".KAAKGGGGGKHK.",
+      "..KK.KAAAK.KK.",
+      "....KBBKBBK...",
+      "...KAAK.KAAK..",
+      "...KGGK.KGGK..",
+      "...KBBK.KBBK..",
+      "..KHHK...KHHK.",
+      "..KKKK...KKKK."
+    ],
+    run1: [
+      ".....KKKKK....",
+      "....KAHHHAK...",
+      "...KAAVVVVAK..",
+      "...KAVWWWWVK..",
+      "...KAAABBBAAK.",
+      "....KKGGGGKK..",
+      "..KKHHBBBBHHK.",
+      ".KHHBAVVVABHK.",
+      ".KBBKAVVVAKGWK",
+      ".KK.KBBBBBKHK.",
+      "....KGGGGGK...",
+      "....KBBKAAK...",
+      "...KAAK.KBBK..",
+      "..KGGK...KGGK.",
+      ".KHHK.....KHHK",
+      ".KKKK.....KKKK",
+      "..............",
+      ".............."
+    ],
+    run2: [
+      ".....KKKKK....",
+      "....KAHHHAK...",
+      "...KAAVVVVAK..",
+      "...KAVWWWWVK..",
+      "...KAAABBBAAK.",
+      "....KKGGGGKK..",
+      "...KHHBBBBHHK.",
+      "..KHHBAVVVABK.",
+      "...KKAVVVAKWK.",
+      "....KBBBBBKHK.",
+      "....KGGGGGK...",
+      "....KAAKBBK...",
+      "...KBBK.KAAK..",
+      "...KGGK.KGGK..",
+      "..KHHK...KHHK.",
+      "..KKKK...KKKK.",
+      "..............",
+      ".............."
+    ],
+    jump: [
+      ".....KKKKK....",
+      "....KAHHHAK...",
+      "...KAAVVVVAK..",
+      "...KAVWWWWVK..",
+      "...KAAABBBAAK.",
+      ".KK.KKGGGGKK..",
+      "KHHKHHBBBBHHK.",
+      "KBBKBAVVVABGWK",
+      ".KK.KAVVVAKHK.",
+      "....KBBBBBK...",
+      "...KAAKKAAK...",
+      "..KGGK..KGGK..",
+      ".KHHK....KHHK.",
+      ".KKKK....KKKK.",
+      "..............",
+      "..............",
+      "..............",
+      ".............."
+    ],
+    shoot: [
+      ".....KKKKK....",
+      "....KAHHHAK...",
+      "...KAAVVVVAK..",
+      "...KAVWWWWVK..",
+      "...KAAABBBAAK.",
+      "....KKGGGGKK..",
+      "..KKHHBBBBHHK.",
+      ".KHHBAVVVABGGK",
+      ".KBBKAVVVAKWWW",
+      ".KGGKBBBBBKGGK",
+      ".KAAKGGGGGK.KK",
+      "..KK.KAAAK....",
+      "....KBBKBBK...",
+      "...KAAK.KAAK..",
+      "...KGGK.KGGK..",
+      "...KBBK.KBBK..",
+      "..KHHK...KHHK.",
+      "..KKKK...KKKK."
+    ],
+    dazed: [
+      ".....KKKKK....",
+      "....KAHHHAK...",
+      "...KAAEEEEAK..",
+      "...KAEWWWWAEK.",
+      "...KAAABBBAAK.",
+      "....KKGGGGKK..",
+      "..KKHHBBBBHHK.",
+      ".KHHBAAAAABHK.",
+      ".KBBKBBBBBKBBK",
+      ".KGGKGGGGGKGGK",
+      "..KK.KAAAK.KK.",
+      "....KBBKBBK...",
+      "...KAAK.KAAK..",
+      "...KGGK.KGGK..",
+      "...KBBK.KBBK..",
+      "..KHHK...KHHK.",
+      "..KKKK...KKKK.",
+      ".............."
+    ]
+  };
+
+  const BOMB_SPRITE = [
+    "......YY..",
+    ".....YYO..",
+    "...KKKK...",
+    "..KGGGGK..",
+    ".KDDMMMDK.",
+    ".KDWWMMDK.",
+    ".KDWMMMMK.",
+    ".KDDMMMMK.",
+    "..KDDDDK..",
+    "...KKKK..."
+  ];
+  const PAL_BOMB = {
+    ".": null, K: "#0a0a14", D: "#242c44", M: "#485880",
+    W: "#c8e0ff", G: "#d89830", Y: "#fff060", O: "#ff5820"
+  };
+  const PAL_BOMB_HOT = {
+    ".": null, K: "#180408", D: "#881018", M: "#e82820",
+    W: "#fff8a0", G: "#ffd840", Y: "#ffffff", O: "#ff9020"
+  };
+  const PAL_BOMB_DUD = {
+    ".": null, K: "#14141c", D: "#343444", M: "#525268",
+    W: "#8888a0", G: "#606074", Y: "#585868", O: "#484858"
+  };
+
+  const JET_SPRITE = [
+    "..KKKK.KKKK.",
+    ".KHHHK.KHHHK",
+    ".KAAAKKKAAAK",
+    ".KABVVVVVBAK",
+    ".KAAABBBAAAK",
+    ".KGGGK.KGGGK",
+    "..KYK...KYK.",
+    "..KOK...KOK."
+  ];
+  const PAL_JET = {
+    ".": null, K: "#080c14", H: "#90c8e8", A: "#284464",
+    B: "#4878a8", V: "#30f4ff", G: "#203040", Y: "#fff060", O: "#ff6820"
+  };
+
+  const SPEAR_SPRITE = [
+    ".......KK...",
+    "......KHHK..",
+    "KKKKKKKRRHK.",
+    "KGGGGGGWWWWK",
+    "KKKKKKKRRHK.",
+    "......KHHK..",
+    ".......KK..."
+  ];
+  const PAL_SPEAR = {
+    ".": null, K: "#140608", H: "#ffe880", R: "#ff3048", W: "#ffffff", G: "#808c9e"
+  };
+
+  function bake(matrix, pal, scale = 2, flip = false) {
+    const h = matrix.length, w = matrix[0].length;
+    const c = document.createElement("canvas");
+    c.width = w * scale;
+    c.height = h * scale;
+    const g = c.getContext("2d");
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const col = pal[matrix[y][x]];
+        if (!col) continue;
+        g.fillStyle = col;
+        g.fillRect((flip ? w - 1 - x : x) * scale, y * scale, scale, scale);
+      }
+    }
+    return c;
+  }
+
+  const SPRITES = [PAL_CYBORG1, PAL_CYBORG2].map((pal) => {
+    const s = { R: {}, L: {} };
+    for (const k of Object.keys(CYBORG_FRAMES)) {
+      s.R[k] = bake(CYBORG_FRAMES[k], pal, 2, false);
+      s.L[k] = bake(CYBORG_FRAMES[k], pal, 2, true);
+    }
+    return s;
+  });
+  const BOMB_IMG = bake(BOMB_SPRITE, PAL_BOMB, 2, false);
+  const BOMB_HOT_IMG = bake(BOMB_SPRITE, PAL_BOMB_HOT, 2, false);
+  const BOMB_DUD_IMG = bake(BOMB_SPRITE, PAL_BOMB_DUD, 2, false);
+  const JET_IMG = bake(JET_SPRITE, PAL_JET, 2, false);
+  const SPEAR_IMG_R = bake(SPEAR_SPRITE, PAL_SPEAR, 2, false);
+  const SPEAR_IMG_L = bake(SPEAR_SPRITE, PAL_SPEAR, 2, true);
+
+  // =========================================================================
+  // BLADE RUNNER RAIN & HOVER TRAFFIC
+  // =========================================================================
+  const rainDrops = Array.from({ length: 85 }, () => ({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    len: 8 + Math.random() * 14,
+    spd: 360 + Math.random() * 240
+  }));
+
+  const spinners = Array.from({ length: 9 }, (_, i) => ({
+    x: Math.random() * W,
+    y: 70 + (i * 48) % 340,
+    vx: (i % 2 === 0 ? 1 : -1) * (45 + (i % 3) * 30),
+    col: i % 2 === 0 ? "#00e8ff" : "#ff3860",
+    size: 2 + (i % 2)
+  }));
+
+  // =========================================================================
+  // WORLD & LEVEL BUILDER
+  // =========================================================================
+  let state = "title"; // "title" | "countdown" | "playing" | "gameover"
+  let countdown = 0;
+  let winner = -1;
+  let shake = 0;
+  let hitstop = 0;
+  let gTime = 0;
+
+  let towers = [];
+  let players = [];
+  let shots = [];
+  let warps = [];
+  let hooks = [];   // Active Scorpion Spear chains pulling & slamming rival into wall!
+  let blasts = [];
+  let particles = [];
+  let glassPanes = [];
+
+  function mirrorRect(r) {
+    return { ...r, x: VIEW_W - r.x - r.w };
+  }
+  function mirrorStair(st) {
+    return { x1: VIEW_W - st.x1, y1: st.y1, x2: VIEW_W - st.x2, y2: st.y2 };
+  }
+  function mirrorMover(m) {
+    return {
+      ...m,
+      x: VIEW_W - m.x - m.w,
+      x1: m.dx ? VIEW_W - m.x2 - m.w : VIEW_W - m.x1 - m.w,
+      x2: m.dx ? VIEW_W - m.x1 - m.w : VIEW_W - m.x2 - m.w
+    };
+  }
+
+  function buildWorld() {
+    const solids = [
+      { x: 0, y: 0, w: 16, h: WORLD_H },
+      { x: VIEW_W - 12, y: 0, w: 12, h: WORLD_H },
+      { x: 16, y: GROUND_Y, w: VIEW_W - 28, h: 90 }
+    ];
+
+    // Hard precision ledges (verified jump steps, wider 470px arena)
+    const ledges = [
+      // FL-01: SUB-LEVEL
+      { x: 146, y: 2700, w: 74, h: 14 },
+      { x: 378, y: 2562, w: 74, h: 14 }, // Wall Button 1 perch
+      { x: 225, y: 2490, w: 76, h: 14 }, // FL-02 entry
+
+      // FL-02: CONDUIT STAIRS
+      { x: 26,  y: 2352, w: 54, h: 14 },
+      { x: 224, y: 2258, w: 68, h: 14 },
+      { x: 360, y: 2188, w: 66, h: 14 }, // FL-03 entry
+
+      // FL-03: NEON GIRDERS
+      { x: 96,  y: 2046, w: 56, h: 14 },
+      { x: 220, y: 1986, w: 58, h: 14 },
+      { x: 368, y: 1920, w: 84, h: 14 }, // Wall Button 2 perch
+      { x: 218, y: 1850, w: 74, h: 14 }, // FL-04 entry
+
+      // FL-04: CORE SHAFT
+      { x: 26,  y: 1690, w: 64, h: 14 },
+      { x: 228, y: 1596, w: 66, h: 14 },
+      { x: 356, y: 1528, w: 72, h: 14 }, // FL-05 entry
+
+      // FL-05: TRANSIT SPAN
+      { x: 26,  y: 1318, w: 58, h: 14 },
+      { x: 372, y: 1200, w: 80, h: 14 }, // Wall Button 3 perch & FL-06 entry
+
+      // FL-06: TURBINE BAY
+      { x: 158, y: 1106, w: 68, h: 14 },
+      { x: 34,  y: 1036, w: 58, h: 14 },
+      { x: 260, y: 882,  w: 68, h: 14 }, // FL-07 entry
+
+      // FL-07: SKY CATWALK
+      { x: 378, y: 814,  w: 74, h: 14 }, // Wall Button 4 perch
+      { x: 52,  y: 674,  w: 62, h: 14 },
+      { x: 328, y: 556,  w: 74, h: 14 }, // FL-08 entry
+
+      // FL-08: APEX ROOF
+      { x: 132, y: 462,  w: 64, h: 14 },
+      { x: 28,  y: 392,  w: 58, h: 14 },
+      { x: 346, y: 252,  w: 68, h: 14 },
+      { x: 196, y: 190,  w: 80, h: 14 }  // Final glass-breaker perch
+    ];
+
+    // Walkable Stairs
+    const stairs = [
+      { x1: 24,  y1: 2790, x2: 146, y2: 2700 }, // FL-01
+      { x1: 80,  y1: 2352, x2: 224, y2: 2258 }, // FL-02
+      { x1: 90,  y1: 1690, x2: 228, y2: 1596 }, // FL-04
+      { x1: 372, y1: 1200, x2: 226, y2: 1106 }, // FL-06
+      { x1: 328, y1: 556,  x2: 196, y2: 462  }  // FL-08
+    ];
+
+    // Moving Platforms
+    const movers = [
+      { x: 235, y: 2630, w: 60, h: 14, x1: 235, x2: 335, y1: 2630, y2: 2630, speed: 94,  dir: 1,  dx: true },
+      { x: 64,  y: 2422, w: 58, h: 14, x1: 64,  x2: 175, y1: 2422, y2: 2422, speed: 98,  dir: 1,  dx: true },
+      { x: 190, y: 2116, w: 58, h: 14, x1: 190, x2: 310, y1: 2116, y2: 2116, speed: 102, dir: -1, dx: true },
+      { x: 104, y: 1780, w: 58, h: 14, x1: 104, x2: 104, y1: 1735, y2: 1815, speed: 66,  dir: 1,  dx: false },
+      { x: 220, y: 1458, w: 58, h: 14, x1: 220, x2: 330, y1: 1458, y2: 1458, speed: 104, dir: 1,  dx: true },
+      { x: 86,  y: 1388, w: 56, h: 14, x1: 86,  x2: 210, y1: 1388, y2: 1388, speed: 108, dir: -1, dx: true },
+      { x: 125, y: 1250, w: 60, h: 14, x1: 125, x2: 295, y1: 1250, y2: 1250, speed: 114, dir: 1,  dx: true },
+      { x: 148, y: 970,  w: 56, h: 14, x1: 148, x2: 148, y1: 930,  y2: 1005, speed: 68,  dir: 1,  dx: false },
+      { x: 185, y: 744,  w: 56, h: 14, x1: 185, x2: 325, y1: 744,  y2: 744,  speed: 112, dir: 1,  dx: true },
+      { x: 155, y: 604,  w: 56, h: 14, x1: 155, x2: 280, y1: 604,  y2: 604,  speed: 114, dir: -1, dx: true },
+      { x: 130, y: 322,  w: 56, h: 14, x1: 130, x2: 295, y1: 322,  y2: 322,  speed: 118, dir: 1,  dx: true }
+    ];
+
+    // Big Center-Wall Buttons (2s barrier lock above rival)
+    const wallButtons = [
+      { x: 440, y: 2520, w: 18, h: 42 }, // FL-01
+      { x: 440, y: 1878, w: 18, h: 42 }, // FL-03
+      { x: 440, y: 1158, w: 18, h: 42 }, // FL-05
+      { x: 440, y: 772,  w: 18, h: 42 }  // FL-07
+    ];
+
+    // Shoot-to-open Tech Crates! ("bomb", "jet", "spear")
+    const crateDefs = [
+      { x: 250, y: 2762, kind: "jet"   }, // FL-01 ground (rocket up 3 floors!)
+      { x: 170, y: 2672, kind: "bomb"  }, // FL-01
+      { x: 244, y: 2230, kind: "spear" }, // FL-02 Scorpion Spear!
+      { x: 380, y: 2160, kind: "bomb"  }, // FL-02
+      { x: 392, y: 1892, kind: "jet"   }, // FL-03 Jetpack!
+      { x: 248, y: 1568, kind: "bomb"  }, // FL-04
+      { x: 44,  y: 1290, kind: "spear" }, // FL-05 Scorpion Spear!
+      { x: 178, y: 1078, kind: "jet"   }, // FL-06 Jetpack!
+      { x: 70,  y: 646,  kind: "bomb"  }, // FL-07
+      { x: 152, y: 434,  kind: "spear" }  // FL-08 Scorpion Spear!
+    ];
+
+    towers = [0, 1].map((pid) => {
+      const m = pid === 1;
+      return {
+        solids: m ? [
+          { x: 0, y: 0, w: 12, h: WORLD_H },
+          { x: VIEW_W - 16, y: 0, w: 16, h: WORLD_H },
+          { x: 12, y: GROUND_Y, w: VIEW_W - 28, h: 90 }
+        ] : solids.map((r) => ({ ...r })),
+        ledges: ledges.map((r) => (m ? mirrorRect(r) : { ...r })),
+        stairs: stairs.map((s) => (m ? mirrorStair(s) : { ...s })),
+        movers: movers.map((mv) => ({ ...(m ? mirrorMover(mv) : mv), vx: 0, vy: 0 })),
+        wallButtons: wallButtons.map((b) => ({ ...(m ? mirrorRect(b) : b), cooldown: 0 })),
+        crates: crateDefs.map((c) => {
+          const box = { x: c.x, y: c.y, w: 28, h: 28, kind: c.kind, respawn: 0 };
+          return m ? mirrorRect(box) : box;
+        }),
+        drops: []
+      };
+    });
+
+    glassPanes = [0, 1].map((pid) => {
+      const panes = [];
+      const x0 = pid === 0 ? 16 : 12;
+      const tw = VIEW_W - 28;
+      const n = 8;
+      for (let i = 0; i < n; i++) {
+        panes.push({ x: x0 + (i * tw) / n, y: GLASS_Y, w: tw / n, h: GLASS_H, intact: true });
+      }
+      return panes;
+    });
+
+    players = [0, 1].map((pid) => ({
+      id: pid,
+      x: pid === 0 ? 110 : VIEW_W - 110 - PW,
+      y: GROUND_Y - PH,
+      vx: 0, vy: 0,
+      w: PW, h: PH,
+      facing: pid === 0 ? 1 : -1,
+      onGround: true,
+      standingMover: null,
+      coyote: 0,
+      jumpBuf: 0,
+      dropTimer: 0,
+      stunTimer: 0,
+      dazeTimer: 0,
+      invulnTimer: 0,
+      shootPose: 0,
+      shootCD: 0,
+      // Powerup states
+      bombTimer: 0,
+      bombTickLast: 5,
+      jetTimer: 0,
+      hasSpear: false,
+      anim: 0,
+      camY: WORLD_H - H,
+      upLockTimer: 0,
+      upLockY: 0,
+      prevJump: false,
+      prevShoot: false
+    }));
+
+    shots = [];
+    warps = [];
+    hooks = [];
+    blasts = [];
+    particles = [];
+    winner = -1;
+    shake = 0;
+    hitstop = 0;
+  }
+
+  // =========================================================================
+  // INPUT (4 movement keys + 1 dedicated Shoot button)
+  // =========================================================================
+  const keys = new Set();
+  const BLOCK = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"]);
+
+  window.addEventListener("keydown", (e) => {
+    if (BLOCK.has(e.code)) e.preventDefault();
+    keys.add(e.code);
+    ac();
+    if (e.code === "KeyR" && (state === "playing" || state === "gameover")) startCountdown();
+    if ((e.code === "Enter" || e.code === "Space") && (state === "title" || state === "gameover")) startCountdown();
+  });
+  window.addEventListener("keyup", (e) => keys.delete(e.code));
+  window.addEventListener("blur", () => keys.clear());
+
+  function inputFor(pid) {
+    if (pid === 0) {
+      return {
+        left: keys.has("KeyA"),
+        right: keys.has("KeyD"),
+        jump: keys.has("KeyW"),
+        down: keys.has("KeyS"),
+        shoot: keys.has("KeyF") || keys.has("Space") || keys.has("KeyE")
+      };
+    }
+    return {
+      left: keys.has("ArrowLeft"),
+      right: keys.has("ArrowRight"),
+      jump: keys.has("ArrowUp"),
+      down: keys.has("ArrowDown"),
+      shoot: keys.has("KeyK") || keys.has("Comma") || keys.has("Numpad1")
+    };
+  }
+
+  function startCountdown() {
+    buildWorld();
+    state = "countdown";
+    countdown = 2.0;
+    SFX.ready(false);
+  }
+
+  // =========================================================================
+  // COMBAT, CRATES & POWERUPS
+  // =========================================================================
+  function hitRect(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function spawnSpark(pid, x, y, col, n = 10, spd = 170, grav = 420, sz = 3) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = (0.3 + Math.random() * 0.8) * spd;
+      particles.push({
+        pid, x, y,
+        vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40,
+        col, sz: sz + (Math.random() < 0.4 ? 1 : 0),
+        life: 0.3 + Math.random() * 0.45, grav
+      });
+    }
+  }
+
+  function fireWeapon(p) {
+    if (p.stunTimer > 0 || p.dazeTimer > 0 || p.shootCD > 0) return;
+
+    const dir = p.facing;
+    p.shootPose = 0.18;
+    p.shootCD = 0.22;
+
+    // 1. Throw 5-Second Fuse Bomb
+    if (p.bombTimer > 0) {
+      const rem = p.bombTimer;
+      const isDud = rem > 2.0;
+      p.bombTimer = 0;
+      shots.push({
+        pid: p.id, owner: p.id, kind: "bomb", isDud, fuse: rem,
+        x: dir > 0 ? p.x + p.w + 2 : p.x - 10,
+        y: p.y + 10,
+        vx: dir * 400, vy: -120, r: 9, crossed: false
+      });
+      SFX.throwBomb();
+      spawnSpark(p.id, dir > 0 ? p.x + p.w : p.x, p.y + 12, isDud ? "#8894b0" : "#ffe048", 8, 130, 0, 2);
+      return;
+    }
+
+    // 2. Launch Mortal Kombat Scorpion Cyber-Spear!
+    if (p.hasSpear) {
+      p.hasSpear = false;
+      shots.push({
+        pid: p.id, owner: p.id, kind: "spear",
+        x: dir > 0 ? p.x + p.w + 2 : p.x - 14,
+        y: p.y + 12,
+        vx: dir * 580, vy: 0, r: 9, crossed: false
+      });
+      SFX.spear();
+      spawnSpark(p.id, dir > 0 ? p.x + p.w : p.x, p.y + 12, "#ff3858", 10, 160, 0, 2);
+      return;
+    }
+
+    // 3. Standard Cyborg Pulse Shot (breaks crates + crosses barrier)
+    shots.push({
+      pid: p.id, owner: p.id, kind: "pulse",
+      x: dir > 0 ? p.x + p.w + 2 : p.x - 8,
+      y: p.y + 12,
+      vx: dir * 500, vy: 0, r: 6, crossed: false
+    });
+    SFX.shoot();
+    spawnSpark(p.id, dir > 0 ? p.x + p.w : p.x, p.y + 12, p.id === 0 ? "#38f4ff" : "#ff4870", 5, 110, 0, 2);
+  }
+
+  function updateMovers(dt) {
+    for (let pid = 0; pid < 2; pid++) {
+      for (const mv of towers[pid].movers) {
+        const oldX = mv.x;
+        const oldY = mv.y;
+        if (mv.dx) {
+          mv.x += mv.dir * mv.speed * dt;
+          if (mv.x >= mv.x2) { mv.x = mv.x2; mv.dir = -1; }
+          else if (mv.x <= mv.x1) { mv.x = mv.x1; mv.dir = 1; }
+        } else {
+          mv.y += mv.dir * mv.speed * dt;
+          if (mv.y >= mv.y2) { mv.y = mv.y2; mv.dir = -1; }
+          else if (mv.y <= mv.y1) { mv.y = mv.y1; mv.dir = 1; }
+        }
+        mv.vx = mv.x - oldX;
+        mv.vy = mv.y - oldY;
+      }
+    }
+  }
+
+  function stairSurfaceY(st, cx) {
+    const minX = Math.min(st.x1, st.x2);
+    const maxX = Math.max(st.x1, st.x2);
+    if (cx < minX - 4 || cx > maxX + 4) return null;
+    const t = Math.max(0, Math.min(1, (cx - st.x1) / (st.x2 - st.x1)));
+    return st.y1 + t * (st.y2 - st.y1);
+  }
+
+  function updatePlayer(p, dt) {
+    const t = towers[p.id];
+    const opp = players[1 - p.id];
+    const inp = inputFor(p.id);
+
+    const jPress = inp.jump && !p.prevJump;
+    const sPress = inp.shoot && !p.prevShoot;
+    p.prevJump = inp.jump;
+    p.prevShoot = inp.shoot;
+
+    if (p.coyote > 0) p.coyote -= dt;
+    if (p.jumpBuf > 0) p.jumpBuf -= dt;
+    if (p.dropTimer > 0) p.dropTimer -= dt;
+    if (p.stunTimer > 0) p.stunTimer -= dt;
+    if (p.dazeTimer > 0) p.dazeTimer -= dt;
+    if (p.invulnTimer > 0) p.invulnTimer -= dt;
+    if (p.shootPose > 0) p.shootPose -= dt;
+    if (p.shootCD > 0) p.shootCD -= dt;
+    if (p.upLockTimer > 0) p.upLockTimer -= dt;
+    if (jPress) p.jumpBuf = 0.11;
+
+    // 5-second Bomb Fuse countdown while held
+    if (p.bombTimer > 0) {
+      p.bombTimer -= dt;
+      const step = p.bombTimer <= 2.0 ? Math.ceil(p.bombTimer * 4) : Math.ceil(p.bombTimer);
+      if (step !== p.bombTickLast) {
+        p.bombTickLast = step;
+        if (p.bombTimer > 0) SFX.tick(p.bombTimer <= 2.0);
+      }
+      if (p.bombTimer <= 0) {
+        p.bombTimer = 0;
+        explodeBomb(p.id, p.x + p.w / 2, p.y + p.h / 2, p.id === 0 ? -1 : 1);
+      }
+    }
+
+    if (sPress) fireWeapon(p);
+
+    if (p.standingMover) {
+      p.x += p.standingMover.vx;
+      p.y += p.standingMover.vy;
+    }
+
+    const lockedOut = p.stunTimer > 0 || p.dazeTimer > 0;
+    if (!lockedOut) {
+      const mx = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+      p.vx = mx * MOVE_SPEED;
+      if (mx !== 0) p.facing = mx;
+    } else {
+      p.vx *= 0.90;
+    }
+
+    // Jetpack Thrust (~3 floors up = 960px over 1.72s!)
+    if (p.jetTimer > 0 && !lockedOut) {
+      p.jetTimer -= dt;
+      p.vy = -560;
+      p.onGround = false;
+      p.standingMover = null;
+      if (Math.random() < 0.75) {
+        spawnSpark(p.id, p.x + p.w / 2, p.y + p.h, Math.random() < 0.5 ? "#30f4ff" : "#ff9820", 2, 120, 320, 3);
+      }
+      if (Math.floor(gTime * 16) !== Math.floor((gTime - dt) * 16)) SFX.jet();
+    } else {
+      // Drop through ledges
+      if (p.onGround && inp.down && !lockedOut) {
+        p.dropTimer = 0.22;
+        p.onGround = false;
+        p.standingMover = null;
+        p.coyote = 0;
+        p.y += 3;
+      } else if (p.jumpBuf > 0 && p.coyote > 0 && !lockedOut) {
+        p.vy = JUMP_VEL;
+        p.onGround = false;
+        p.standingMover = null;
+        p.coyote = 0;
+        p.jumpBuf = 0;
+        SFX.jump();
+      }
+
+      if (!inp.jump && p.vy < -190 && !lockedOut) {
+        p.vy *= 0.62;
+      }
+      p.vy = Math.min(MAX_FALL, p.vy + GRAVITY * dt);
+    }
+
+    // Move X + Solid walls
+    p.x += p.vx * dt;
+    for (const s of t.solids) {
+      if (hitRect(p, s)) {
+        if (p.vx > 0) p.x = s.x - p.w;
+        else if (p.vx < 0) p.x = s.x + s.w;
+        p.vx = 0;
+      }
+    }
+
+    // Move Y + Solids + Lock Barrier + Stairs + Ledges + Movers
+    const prevBot = p.y + p.h;
+    p.y += p.vy * dt;
+    p.onGround = false;
+    p.standingMover = null;
+
+    if (p.upLockTimer > 0 && p.y < p.upLockY) {
+      p.y = p.upLockY;
+      p.jetTimer = 0;
+      if (p.vy < 0) p.vy = 0;
+    }
+
+    for (const s of t.solids) {
+      if (hitRect(p, s)) {
+        if (p.vy > 0) {
+          p.y = s.y - p.h;
+          p.vy = 0;
+          p.onGround = true;
+          p.coyote = 0.09;
+        } else if (p.vy < 0) {
+          p.y = s.y + s.h;
+          p.vy = 0;
+        }
+      }
+    }
+
+    if (p.jetTimer <= 0 && p.vy >= 0 && p.dropTimer <= 0) {
+      const cx = p.x + p.w / 2;
+      for (const st of t.stairs) {
+        const sy = stairSurfaceY(st, cx);
+        if (sy !== null && prevBot <= sy + 14 && p.y + p.h >= sy - 10) {
+          p.y = sy - p.h;
+          p.vy = 0;
+          p.onGround = true;
+          p.coyote = 0.09;
+          break;
+        }
+      }
+    }
+
+    if (p.jetTimer <= 0 && !p.onGround && p.vy >= 0 && p.dropTimer <= 0) {
+      for (const l of t.ledges) {
+        if (p.x + p.w > l.x + 2 && p.x < l.x + l.w - 2 && prevBot <= l.y + 6 && p.y + p.h >= l.y) {
+          p.y = l.y - p.h;
+          p.vy = 0;
+          p.onGround = true;
+          p.coyote = 0.09;
+          break;
+        }
+      }
+      if (!p.onGround) {
+        for (const mv of t.movers) {
+          if (p.x + p.w > mv.x + 2 && p.x < mv.x + mv.w - 2 && prevBot <= mv.y + 8 && p.y + p.h >= mv.y) {
+            p.y = mv.y - p.h;
+            p.vy = 0;
+            p.onGround = true;
+            p.standingMover = mv;
+            p.coyote = 0.09;
+            break;
+          }
+        }
+      }
+    }
+
+    // Center-Wall Lock Buttons -> 2s head-start lock on rival
+    for (const wb of t.wallButtons) {
+      if (wb.cooldown > 0) { wb.cooldown -= dt; continue; }
+      const pad = { x: wb.x - 4, y: wb.y - 2, w: wb.w + 8, h: wb.h + 4 };
+      if (hitRect(p, pad)) {
+        wb.cooldown = 8.0;
+        opp.upLockTimer = 2.0;
+        opp.upLockY = Math.max(GLASS_Y + 24, opp.y - 24);
+        opp.jetTimer = 0;
+        SFX.lockBtn();
+        spawnSpark(p.id, wb.x + wb.w / 2, wb.y + wb.h / 2, "#ffe848", 14, 190, 220, 3);
+      }
+    }
+
+    // Crate timers & Dropped Powerup Pickups
+    for (const c of t.crates) {
+      if (c.respawn > 0) c.respawn -= dt;
+    }
+    for (let i = t.drops.length - 1; i >= 0; i--) {
+      const d = t.drops[i];
+      d.life -= dt;
+      if (d.life <= 0) { t.drops.splice(i, 1); continue; }
+      if (hitRect(p, { x: d.x - 12, y: d.y - 12, w: 24, h: 24 })) {
+        if (d.kind === "bomb" && p.bombTimer <= 0) {
+          p.bombTimer = 5.0;
+          p.bombTickLast = 5;
+          SFX.pickup();
+          spawnSpark(p.id, d.x, d.y, "#ffb038", 12, 160, 160, 3);
+          t.drops.splice(i, 1);
+        } else if (d.kind === "jet") {
+          p.jetTimer = 1.72;
+          SFX.pickup();
+          spawnSpark(p.id, d.x, d.y, "#38f4ff", 14, 190, 160, 3);
+          t.drops.splice(i, 1);
+        } else if (d.kind === "spear" && !p.hasSpear) {
+          p.hasSpear = true;
+          SFX.pickup();
+          spawnSpark(p.id, d.x, d.y, "#ff3858", 12, 170, 160, 3);
+          t.drops.splice(i, 1);
+        }
+      }
+    }
+
+    // Glass Ceiling Win Check
+    if (p.y <= GLASS_Y + GLASS_H - 4) {
+      triggerWin(p);
+    }
+
+    const targetCam = Math.max(0, Math.min(WORLD_H - H, p.y - H * 0.56));
+    p.camY += (targetCam - p.camY) * Math.min(1, dt * 8.5);
+    p.anim += dt;
+  }
+
+  function explodeBomb(pid, bx, by, pushDir) {
+    SFX.boom();
+    shake = 0.36;
+    hitstop = 0.05;
+    blasts.push({ pid, x: bx, y: by, life: 0.38, maxLife: 0.38 });
+    spawnSpark(pid, bx, by, "#ffe858", 18, 250, 260, 4);
+    spawnSpark(pid, bx, by, "#ff4820", 14, 210, 280, 4);
+
+    const target = players[pid];
+    const cx = target.x + target.w / 2;
+    const cy = target.y + target.h / 2;
+    if (Math.hypot(cx - bx, cy - by) <= 95 && target.invulnTimer <= 0) {
+      target.vx = pushDir * 140;
+      target.vy = 290;
+      target.jetTimer = 0;
+      target.onGround = false;
+      target.standingMover = null;
+      target.dropTimer = 0.80;
+      target.stunTimer = 0.80;
+      target.invulnTimer = 1.5;
+    }
+  }
+
+  function updateHooks(dt) {
+    for (let i = hooks.length - 1; i >= 0; i--) {
+      const h = hooks[i];
+      const target = players[h.pid];
+      const wallX = h.slamDir > 0 ? VIEW_W - 16 - target.w : 16;
+
+      // Yank target violently toward the outer wall!
+      target.jetTimer = 0;
+      target.onGround = false;
+      target.standingMover = null;
+      target.stunTimer = 0.3;
+      target.vy = 0;
+      target.x += h.slamDir * 980 * dt;
+
+      spawnSpark(h.pid, target.x + target.w / 2, target.y + 16, "#ff4868", 2, 90, 120, 2);
+
+      const hitWall = (h.slamDir > 0 && target.x >= wallX) || (h.slamDir < 0 && target.x <= wallX);
+      if (hitWall) {
+        target.x = wallX;
+        target.vx = -h.slamDir * 60;
+        target.vy = 80;
+        target.dazeTimer = 3.0; // DAZED for 3 full seconds!
+        target.invulnTimer = 1.0;
+        shake = 0.42;
+        hitstop = 0.07;
+        SFX.slam();
+        spawnSpark(h.pid, h.slamDir > 0 ? VIEW_W - 16 : 16, target.y + 16, "#ffe868", 20, 240, 280, 4);
+        hooks.splice(i, 1);
+      }
+    }
+  }
+
+  function updateShots(dt) {
+    for (let i = shots.length - 1; i >= 0; i--) {
+      const s = shots[i];
+      if (s.kind === "bomb") {
+        s.vy += 420 * dt;
+        if (!s.isDud) s.fuse -= dt;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+
+      if (Math.random() < 0.55) {
+        const col = s.kind === "bomb" ? (s.isDud ? "#687088" : "#ffa838")
+          : s.kind === "spear" ? "#ff3858"
+          : (s.owner === 0 ? "#38f4ff" : "#ff4870");
+        particles.push({ pid: s.pid, x: s.x, y: s.y, vx: 0, vy: 0, col, sz: s.kind === "pulse" ? 2 : 4, life: 0.14, grav: 0 });
+      }
+
+      // Break shootable crates on shooter's own tower!
+      if (!s.crossed && (s.kind === "pulse" || s.kind === "spear")) {
+        let broke = false;
+        for (const c of towers[s.pid].crates) {
+          if (c.respawn > 0) continue;
+          if (hitRect({ x: s.x - s.r, y: s.y - s.r, w: s.r * 2, h: s.r * 2 }, c)) {
+            c.respawn = 13.0;
+            SFX.crate();
+            spawnSpark(s.pid, c.x + 14, c.y + 14, "#68b8e8", 12, 180, 320, 3);
+            towers[s.pid].drops.push({ x: c.x + 14, y: c.y + 14, kind: c.kind, life: 12.0 });
+            if (s.kind === "pulse") {
+              shots.splice(i, 1);
+              broke = true;
+            }
+            break;
+          }
+        }
+        if (broke) continue;
+      }
+
+      if (!s.crossed) {
+        const hitBarrier = (s.pid === 0 && s.x >= VIEW_W - 10) || (s.pid === 1 && s.x <= 10);
+        const hitOuter = (s.pid === 0 && s.x <= 14) || (s.pid === 1 && s.x >= VIEW_W - 14);
+
+        if (hitBarrier) {
+          const shooter = players[s.pid];
+          const screenY = Math.max(24, Math.min(H - 24, s.y - shooter.camY));
+          warps.push({
+            targetPid: 1 - s.pid,
+            owner: s.owner,
+            kind: s.kind,
+            isDud: s.isDud,
+            fuse: s.fuse,
+            screenY,
+            vx: s.vx * 0.94,
+            vy: s.vy,
+            timer: 0.09
+          });
+          SFX.warp();
+          shots.splice(i, 1);
+          continue;
+        }
+
+        if (hitOuter) {
+          if (s.kind === "bomb" && !s.isDud) {
+            explodeBomb(s.pid, s.x, s.y, s.pid === 0 ? 1 : -1);
+          } else {
+            spawnSpark(s.pid, s.x, s.y, "#78a8d0", 5, 110, 200, 2);
+          }
+          shots.splice(i, 1);
+          continue;
+        }
+
+        if (s.kind === "bomb" && !s.isDud && s.fuse <= 0) {
+          explodeBomb(s.pid, s.x, s.y, s.vx >= 0 ? 1 : -1);
+          shots.splice(i, 1);
+          continue;
+        }
+      } else {
+        const target = players[s.pid];
+        const pushDir = s.vx >= 0 ? 1 : -1;
+
+        if (s.kind === "bomb") {
+          if (s.isDud) {
+            s.vx *= 0.94;
+            let landed = false;
+            for (const l of towers[s.pid].ledges) {
+              if (s.x > l.x && s.x < l.x + l.w && s.y + 8 >= l.y && s.y - 8 <= l.y + l.h && s.vy > 0) {
+                landed = true;
+                break;
+              }
+            }
+            if (landed || s.y > GROUND_Y || s.x < 12 || s.x > VIEW_W - 12) {
+              SFX.dud();
+              spawnSpark(s.pid, s.x, Math.min(GROUND_Y, s.y), "#788098", 7, 90, 240, 3);
+              shots.splice(i, 1);
+            }
+            continue;
+          }
+
+          const cx = target.x + target.w / 2;
+          const cy = target.y + target.h / 2;
+          if (Math.hypot(cx - s.x, cy - s.y) < 38 || s.x < 16 || s.x > VIEW_W - 16 || s.fuse <= 0 || s.y >= GROUND_Y) {
+            explodeBomb(s.pid, Math.max(24, Math.min(VIEW_W - 24, s.x)), Math.min(GROUND_Y, s.y), pushDir);
+            shots.splice(i, 1);
+          }
+        } else if (s.kind === "spear") {
+          const box = { x: s.x - 10, y: s.y - 8, w: 20, h: 16 };
+          if (target.invulnTimer <= 0 && hitRect(box, target)) {
+            // Latch Scorpion Spear & slam rival into far wall!
+            hooks.push({ pid: s.pid, slamDir: pushDir, anchorX: pushDir > 0 ? 12 : VIEW_W - 12 });
+            SFX.spear();
+            shots.splice(i, 1);
+            continue;
+          }
+          if (s.x < -16 || s.x > VIEW_W + 16) shots.splice(i, 1);
+        } else {
+          // Standard Cyborg Pulse Shot
+          const box = { x: s.x - s.r, y: s.y - s.r, w: s.r * 2, h: s.r * 2 };
+          if (target.invulnTimer <= 0 && hitRect(box, target)) {
+            target.vx = pushDir * 175;
+            target.vy = 110;
+            target.jetTimer = 0;
+            target.onGround = false;
+            target.standingMover = null;
+            target.dropTimer = 0.25;
+            target.stunTimer = 0.24;
+            target.invulnTimer = 0.85;
+            shake = 0.12;
+            SFX.hit();
+            spawnSpark(s.pid, s.x, s.y, "#ffffff", 10, 190, 280, 3);
+            shots.splice(i, 1);
+            continue;
+          }
+          if (s.x < -16 || s.x > VIEW_W + 16) shots.splice(i, 1);
+        }
+      }
+    }
+
+    for (let i = warps.length - 1; i >= 0; i--) {
+      const w = warps[i];
+      w.timer -= dt;
+      if (w.timer <= 0) {
+        const target = players[w.targetPid];
+        shots.push({
+          pid: w.targetPid, owner: w.owner, kind: w.kind,
+          isDud: w.isDud, fuse: w.fuse,
+          x: w.targetPid === 1 ? 14 : VIEW_W - 14,
+          y: target.camY + w.screenY,
+          vx: w.vx, vy: w.vy,
+          r: w.kind === "pulse" ? 6 : 9,
+          crossed: true
+        });
+        warps.splice(i, 1);
+      }
+    }
+  }
+
+  function triggerWin(p) {
+    state = "gameover";
+    winner = p.id;
+    shake = 0.5;
+    hitstop = 0.08;
+    p.vy = -300;
+    SFX.win();
+
+    for (const gp of glassPanes[p.id]) {
+      gp.intact = false;
+      for (let i = 0; i < 6; i++) {
+        particles.push({
+          pid: p.id,
+          x: gp.x + Math.random() * gp.w,
+          y: gp.y + Math.random() * gp.h,
+          vx: (Math.random() - 0.5) * 300,
+          vy: -100 - Math.random() * 250,
+          col: Math.random() < 0.5 ? "#c8fbff" : "#38d8ff",
+          sz: 4 + Math.floor(Math.random() * 4),
+          life: 1.5 + Math.random() * 0.7,
+          grav: 520
+        });
+      }
+    }
+  }
+
+  function updateEffects(dt) {
+    for (const r of rainDrops) {
+      r.y += r.spd * dt;
+      r.x -= r.spd * 0.16 * dt;
+      if (r.y > H) { r.y = -20; r.x = Math.random() * (W + 100); }
+    }
+    for (const sp of spinners) {
+      sp.x += sp.vx * dt;
+      if (sp.vx > 0 && sp.x > W + 40) sp.x = -40;
+      if (sp.vx < 0 && sp.x < -40) sp.x = W + 40;
+    }
+    for (let i = blasts.length - 1; i >= 0; i--) {
+      blasts[i].life -= dt;
+      if (blasts[i].life <= 0) blasts.splice(i, 1);
+    }
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.life -= dt;
+      if (pt.life <= 0) { particles.splice(i, 1); continue; }
+      pt.vy += pt.grav * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+    }
+  }
+
+  // =========================================================================
+  // 16-BIT SNES / PERFECT DARK / BLADE RUNNER RENDERER
+  // =========================================================================
+  function getFloorIndex(y) {
+    if (y <= TOP_H) return FLOOR_COUNT - 1;
+    const idx = Math.floor((GROUND_Y - y) / FLOOR_H);
+    return Math.max(0, Math.min(FLOOR_COUNT - 1, idx));
+  }
+
+  function drawCyberSkyline(pid, camY) {
+    // Rich 16-bit SNES multi-tone atmospheric gradient (Perfect Dark / Blade Runner)
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, "#050712");
+    sky.addColorStop(0.45, "#09182c");
+    sky.addColorStop(0.82, "#122642");
+    sky.addColorStop(1, "#1e1634");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, VIEW_W, H);
+
+    // Sweeping searchlight beam
+    const sweep = Math.sin(gTime * 0.45 + pid * 1.5) * 140;
+    ctx.fillStyle = "rgba(48, 210, 255, 0.045)";
+    ctx.beginPath();
+    ctx.moveTo(VIEW_W / 2 - 20, H);
+    ctx.lineTo(VIEW_W / 2 + sweep - 60, 0);
+    ctx.lineTo(VIEW_W / 2 + sweep + 60, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Distant futuristic brutalist megastructures
+    const widths = [52, 74, 44, 86, 58, 68, 48, 76];
+    const heights = [210, 320, 170, 360, 240, 290, 190, 330];
+    let bx = 8;
+    for (let i = 0; i < widths.length; i++) {
+      const bw = widths[i];
+      const bh = heights[(i + pid * 2) % heights.length];
+      const topY = H - bh;
+      ctx.fillStyle = "#081224";
+      ctx.fillRect(bx, topY, bw - 4, bh);
+      // Edge rim light
+      ctx.fillStyle = "#163458";
+      ctx.fillRect(bx, topY, 2, bh);
+
+      // Amber & cyan pixel window grids
+      for (let wy = topY + 14; wy < H - 16; wy += 14) {
+        if ((i + wy) % 3 === 0) continue;
+        ctx.fillStyle = (wy + i * 7) % 5 === 0 ? "rgba(255, 168, 48, 0.45)" : "rgba(48, 224, 255, 0.25)";
+        ctx.fillRect(bx + 8, wy, 5, 3);
+        ctx.fillRect(bx + bw - 18, wy, 5, 3);
+      }
+      bx += bw;
+    }
+
+    // Subtle rain inside tower backdrop
+    ctx.strokeStyle = "rgba(96, 208, 255, 0.14)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 24; i++) {
+      const r = rainDrops[(i * 3 + pid) % rainDrops.length];
+      const rx = r.x % VIEW_W;
+      ctx.beginPath();
+      ctx.moveTo(rx, r.y);
+      ctx.lineTo(rx - 2, r.y + r.len);
+      ctx.stroke();
+    }
+
+    // Clean Floor Markers etched on structural beam
+    ctx.font = "bold 10px monospace";
+    for (let f = 0; f < FLOOR_COUNT; f++) {
+      const fy = GROUND_Y - f * FLOOR_H - 10 - camY;
+      if (fy > -30 && fy < H + 30) {
+        const px = pid === 0 ? 22 : VIEW_W - 188;
+        ctx.fillStyle = "rgba(6, 16, 32, 0.85)";
+        ctx.fillRect(px, fy - 14, 166, 16);
+        ctx.fillStyle = "#1c6088";
+        ctx.fillRect(px, fy - 14, 166, 1);
+        ctx.fillStyle = "#58d8ff";
+        ctx.fillText(FLOOR_NAMES[f], px + 6, fy - 2);
+      }
+    }
+  }
+
+  function drawSteelWall(r, camY) {
+    const y = (r.y - camY) | 0;
+    if (y + r.h < -10 || y > H + 10) return;
+
+    if (r.h >= WORLD_H) {
+      const g = ctx.createLinearGradient(r.x, 0, r.x + r.w, 0);
+      g.addColorStop(0, "#0b1424");
+      g.addColorStop(0.5, "#1b2e4c");
+      g.addColorStop(1, "#0a1120");
+      ctx.fillStyle = g;
+      ctx.fillRect(r.x, y, r.w, r.h);
+
+      // Glowing fiber-optic strip
+      ctx.fillStyle = "#1890c0";
+      ctx.fillRect(r.x + (r.x === 0 ? r.w - 3 : 1), y, 2, r.h);
+    } else {
+      const g = ctx.createLinearGradient(0, y, 0, y + r.h);
+      g.addColorStop(0, "#4678a8");
+      g.addColorStop(0.12, "#1c3454");
+      g.addColorStop(1, "#09101c");
+      ctx.fillStyle = g;
+      ctx.fillRect(r.x, y, r.w, r.h);
+      ctx.fillStyle = "#78dcff";
+      ctx.fillRect(r.x, y, r.w, 2);
+    }
+  }
+
+  function drawLedge(r, camY) {
+    const y = (r.y - camY) | 0;
+    if (y + r.h < -10 || y > H + 10) return;
+    // 16-bit SNES shaded metallic beam
+    ctx.fillStyle = "#060c18";
+    ctx.fillRect(r.x - 1, y - 1, r.w + 2, r.h + 2);
+
+    const g = ctx.createLinearGradient(0, y, 0, y + r.h);
+    g.addColorStop(0, "#7cd8ff");
+    g.addColorStop(0.22, "#2c5e90");
+    g.addColorStop(0.75, "#183254");
+    g.addColorStop(1, "#0c182c");
+    ctx.fillStyle = g;
+    ctx.fillRect(r.x, y, r.w, r.h);
+
+    // Subtle tech vents
+    ctx.fillStyle = "#0b1a30";
+    for (let gx = r.x + 8; gx < r.x + r.w - 10; gx += 14) {
+      ctx.fillRect(gx, y + 6, 8, 4);
+    }
+  }
+
+  function drawMover(mv, camY) {
+    const y = (mv.y - camY) | 0;
+    if (y + mv.h < -10 || y > H + 10) return;
+    ctx.fillStyle = "#080c14";
+    ctx.fillRect(mv.x - 1, y - 1, mv.w + 2, mv.h + 2);
+
+    const g = ctx.createLinearGradient(0, y, 0, y + mv.h);
+    g.addColorStop(0, "#ffe060");
+    g.addColorStop(0.25, "#c87018");
+    g.addColorStop(1, "#48220c");
+    ctx.fillStyle = g;
+    ctx.fillRect(mv.x, y, mv.w, mv.h);
+
+    // Hover thruster glow
+    const f = Math.floor(gTime * 18) % 2 === 0;
+    ctx.fillStyle = f ? "#38f8ff" : "#0098d8";
+    ctx.fillRect(mv.x + 8, y + mv.h, 12, f ? 5 : 2);
+    ctx.fillRect(mv.x + mv.w - 20, y + mv.h, 12, f ? 5 : 2);
+  }
+
+  function drawStairs(st, camY) {
+    const y1 = st.y1 - camY;
+    const y2 = st.y2 - camY;
+    if (Math.max(y1, y2) < -20 || Math.min(y1, y2) > H + 20) return;
+
+    const steps = 10;
+    const dx = (st.x2 - st.x1) / steps;
+    const dy = (st.y2 - st.y1) / steps;
+    const stepW = Math.abs(dx) + 4;
+    const stepH = Math.abs(dy);
+
+    ctx.strokeStyle = "#162844";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(st.x1, y1 + 6);
+    ctx.lineTo(st.x2, y2 + 6);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#38a8d8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(st.x1, y1 - 14);
+    ctx.lineTo(st.x2, y2 - 14);
+    ctx.stroke();
+
+    for (let i = 0; i < steps; i++) {
+      const sx = st.x1 + i * dx;
+      const sy = st.y1 + (i + 1) * dy - camY;
+      const rx = dx >= 0 ? sx : sx - stepW;
+      ctx.fillStyle = "#1e3a60";
+      ctx.fillRect(rx | 0, sy | 0, stepW | 0, (stepH + 2) | 0);
+      ctx.fillStyle = "#78d8ff";
+      ctx.fillRect(rx | 0, sy | 0, stepW | 0, 2);
+    }
+  }
+
+  function drawWallButton(wb, camY, pid) {
+    const y = (wb.y - camY) | 0;
+    if (y + wb.h < -10 || y > H + 10) return;
+    const ready = wb.cooldown <= 0;
+    const onRight = pid === 0;
+
+    ctx.fillStyle = "#14243e";
+    ctx.fillRect(wb.x, y, wb.w, wb.h);
+    const padX = onRight ? wb.x - 4 : wb.x + 4;
+    const pulse = ready && Math.floor(gTime * 6) % 2 === 0;
+    ctx.fillStyle = ready ? (pulse ? "#ffe848" : "#ff3058") : "#283650";
+    ctx.fillRect(padX, y + 4, wb.w - 4, wb.h - 8);
+    if (ready) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(padX + 2, y + 8, 3, wb.h - 16);
+    }
+  }
+
+  function drawCrate(c, camY) {
+    if (c.respawn > 0) return;
+    const y = (c.y - camY) | 0;
+    if (y + c.h < -10 || y > H + 10) return;
+
+    const ledCol = c.kind === "bomb" ? "#ffa828" : c.kind === "jet" ? "#38f4ff" : "#ff3058";
+    // Titanium crate body
+    ctx.fillStyle = "#080c14";
+    ctx.fillRect(c.x - 1, y - 1, c.w + 2, c.h + 2);
+    const g = ctx.createLinearGradient(c.x, y, c.x, y + c.h);
+    g.addColorStop(0, "#4e6888");
+    g.addColorStop(1, "#1c283c");
+    ctx.fillStyle = g;
+    ctx.fillRect(c.x, y, c.w, c.h);
+    // Recessed inner panel
+    ctx.fillStyle = "#101a28";
+    ctx.fillRect(c.x + 4, y + 4, c.w - 8, c.h - 8);
+    // Glowing item LED cross
+    ctx.fillStyle = ledCol;
+    ctx.fillRect(c.x + 8, y + 12, c.w - 16, 4);
+    ctx.fillRect(c.x + 12, y + 8, 4, c.h - 16);
+  }
+
+  function drawDrop(d, camY) {
+    const bob = Math.sin(gTime * 6 + d.x) * 3;
+    const y = (d.y + bob - camY) | 0;
+    if (y < -20 || y > H + 20) return;
+
+    // Soft glowing aura
+    ctx.fillStyle = d.kind === "bomb" ? "rgba(255, 168, 40, 0.22)"
+      : d.kind === "jet" ? "rgba(56, 244, 255, 0.22)"
+      : "rgba(255, 48, 88, 0.22)";
+    ctx.beginPath();
+    ctx.arc(d.x, y, 14, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (d.kind === "bomb") {
+      ctx.drawImage(BOMB_IMG, (d.x - 10) | 0, (y - 10) | 0);
+    } else if (d.kind === "jet") {
+      ctx.drawImage(JET_IMG, (d.x - 12) | 0, (y - 8) | 0);
+    } else {
+      ctx.drawImage(SPEAR_IMG_R, (d.x - 12) | 0, (y - 7) | 0);
+    }
+  }
+
+  function drawUpLockBarrier(p, camY) {
+    if (p.upLockTimer <= 0) return;
+    const y = (p.upLockY - camY) | 0;
+    const flash = Math.floor(gTime * 16) % 2 === 0;
+    ctx.fillStyle = "rgba(255, 40, 80, 0.22)";
+    ctx.fillRect(16, y - 6, VIEW_W - 28, 14);
+    ctx.fillStyle = flash ? "#ffe868" : "#ff2850";
+    ctx.fillRect(16, y - 2, VIEW_W - 28, 5);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(16, y, VIEW_W - 28, 1);
+  }
+
+  function drawGlassCeiling(pid, camY) {
+    const y = (GLASS_Y - camY) | 0;
+    if (y < -60 || y > H + 60) return;
+    for (const gp of glassPanes[pid]) {
+      if (!gp.intact) continue;
+      ctx.fillStyle = "#28a8e8";
+      ctx.fillRect(gp.x, y, gp.w - 1, gp.h);
+      ctx.fillStyle = "#a8f8ff";
+      ctx.fillRect(gp.x, y, gp.w - 1, 4);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(gp.x + 6, y + 4, 10, 3);
+    }
+  }
+
+  function drawPlayer(p, camY) {
+    if (p.invulnTimer > 0 && Math.floor(gTime * 20) % 2 === 0) return;
+    const dir = p.facing >= 0 ? "R" : "L";
+    let fr = "idle";
+    if (p.dazeTimer > 0) fr = "dazed";
+    else if (p.shootPose > 0) fr = "shoot";
+    else if (!p.onGround || p.jetTimer > 0) fr = "jump";
+    else if (Math.abs(p.vx) > 20) fr = Math.floor(p.anim * 10) % 2 === 0 ? "run1" : "run2";
+
+    const img = SPRITES[p.id][dir][fr];
+    const py = (p.y - 2 - camY) | 0;
+    ctx.drawImage(img, (p.x - 3) | 0, py);
+
+    // Jetpack pack visual while active
+    if (p.jetTimer > 0) {
+      ctx.drawImage(JET_IMG, (p.x - 1) | 0, py + 12);
+    }
+
+    // Dazed 3-second cyber-circuit sparks
+    if (p.dazeTimer > 0) {
+      ctx.fillStyle = "#ffe858";
+      const ox = Math.sin(gTime * 16) * 11;
+      ctx.fillRect((p.x + p.w / 2 + ox) | 0, py - 6, 4, 4);
+      ctx.fillRect((p.x + p.w / 2 - ox) | 0, py - 9, 4, 4);
+    }
+
+    // Live 5-second bomb fuse above carrier
+    if (p.bombTimer > 0) {
+      const hot = p.bombTimer <= 2.0;
+      const bImg = hot && Math.floor(gTime * 16) % 2 === 0 ? BOMB_HOT_IMG : BOMB_IMG;
+      ctx.drawImage(bImg, p.x | 0, py - 22);
+      ctx.font = "bold 11px monospace";
+      ctx.fillStyle = hot ? "#ffe848" : "#98d8ff";
+      ctx.fillText(p.bombTimer.toFixed(1), (p.x - 2) | 0, py - 26);
+    }
+  }
+
+  function drawHooks(pid, camY) {
+    for (const h of hooks) {
+      if (h.pid !== pid) continue;
+      const target = players[h.pid];
+      const ty = (target.y + 16 - camY) | 0;
+      const tx = (target.x + target.w / 2) | 0;
+      // Glowing Scorpion Chain from barrier entry to target!
+      ctx.strokeStyle = "#ffe060";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(h.anchorX, ty);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+
+      ctx.fillStyle = "#ff2850";
+      const step = h.slamDir > 0 ? 12 : -12;
+      for (let cx = h.anchorX; h.slamDir > 0 ? cx < tx : cx > tx; cx += step) {
+        ctx.fillRect(cx - 2, ty - 2, 4, 4);
+      }
+      ctx.drawImage(h.slamDir > 0 ? SPEAR_IMG_R : SPEAR_IMG_L, tx - 12, ty - 7);
+    }
+  }
+
+  function drawShot(s, camY) {
+    const y = (s.y - camY) | 0;
+    if (y < -20 || y > H + 20) return;
+    if (s.kind === "bomb") {
+      const img = s.isDud ? BOMB_DUD_IMG : (Math.floor(gTime * 16) % 2 === 0 ? BOMB_HOT_IMG : BOMB_IMG);
+      ctx.drawImage(img, (s.x - 10) | 0, (y - 10) | 0);
+    } else if (s.kind === "spear") {
+      const originX = s.crossed ? (s.vx > 0 ? 0 : VIEW_W) : players[s.owner].x + 10;
+      ctx.strokeStyle = "#ffb838";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(originX, y);
+      ctx.lineTo(s.x, y);
+      ctx.stroke();
+      ctx.drawImage(s.vx >= 0 ? SPEAR_IMG_R : SPEAR_IMG_L, (s.x - 12) | 0, (y - 7) | 0);
+    } else {
+      ctx.fillStyle = s.owner === 0 ? "#00c8ff" : "#ff2058";
+      ctx.fillRect((s.x - 6) | 0, (y - 3) | 0, 12, 6);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect((s.x - 3) | 0, (y - 1) | 0, 6, 2);
+    }
+  }
+
+  function drawBlasts(pid, camY) {
+    for (const b of blasts) {
+      if (b.pid !== pid) continue;
+      const y = (b.y - camY) | 0;
+      const t = 1 - b.life / b.maxLife;
+      const rad = 16 + t * 48;
+      ctx.fillStyle = t < 0.35 ? "#ffffff" : t < 0.7 ? "#ffe848" : "#ff4820";
+      ctx.beginPath();
+      ctx.arc(b.x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Minimal clean HUD during gameplay (NO info text!)
+  function drawMinimalHUD(pid, p) {
+    const hx = pid === 0 ? 20 : VIEW_W - 178;
+    const hy = 8;
+    ctx.fillStyle = "rgba(6, 14, 28, 0.85)";
+    ctx.fillRect(hx, hy, 158, 30);
+    ctx.strokeStyle = pid === 0 ? "#38e8ff" : "#ff3868";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(hx, hy, 158, 30);
+
+    const fl = getFloorIndex(p.y);
+    ctx.font = "bold 11px monospace";
+    ctx.fillStyle = pid === 0 ? "#68f4ff" : "#ff7898";
+    ctx.fillText(pid === 0 ? "P1" : "P2", hx + 8, hy + 19);
+    ctx.fillStyle = "#e8f8ff";
+    ctx.fillText(`FL-0${fl + 1}`, hx + 32, hy + 19);
+
+    // Compact equipped icon
+    if (p.bombTimer > 0) {
+      ctx.fillStyle = p.bombTimer <= 2.0 ? "#ffe848" : "#ff9830";
+      ctx.fillText(`BOMB ${p.bombTimer.toFixed(1)}`, hx + 80, hy + 19);
+    } else if (p.jetTimer > 0) {
+      ctx.fillStyle = "#38f4ff";
+      ctx.fillText(`JET ${p.jetTimer.toFixed(1)}`, hx + 84, hy + 19);
+    } else if (p.hasSpear) {
+      ctx.fillStyle = "#ff4868";
+      ctx.fillText("SPEAR RDY", hx + 80, hy + 19);
+    } else {
+      ctx.fillStyle = "#487898";
+      ctx.fillText("PULSE", hx + 96, hy + 19);
+    }
+  }
+
+  function drawViewport(pid, vx) {
+    const p = players[pid];
+    const t = towers[pid];
+    const camY = p.camY;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vx, 0, VIEW_W, H);
+    ctx.clip();
+    ctx.translate(vx, 0);
+
+    drawCyberSkyline(pid, camY);
+    for (const st of t.stairs) drawStairs(st, camY);
+    for (const l of t.ledges) drawLedge(l, camY);
+    for (const mv of t.movers) drawMover(mv, camY);
+    for (const s of t.solids) drawSteelWall(s, camY);
+    for (const wb of t.wallButtons) drawWallButton(wb, camY, pid);
+    for (const c of t.crates) drawCrate(c, camY);
+    for (const d of t.drops) drawDrop(d, camY);
+
+    drawGlassCeiling(pid, camY);
+    drawUpLockBarrier(p, camY);
+    drawHooks(pid, camY);
+    drawPlayer(p, camY);
+
+    for (const sh of shots) {
+      if (sh.pid === pid) drawShot(sh, camY);
+    }
+    drawBlasts(pid, camY);
+
+    for (const pt of particles) {
+      if (pt.pid !== pid) continue;
+      ctx.fillStyle = pt.col;
+      ctx.fillRect(pt.x | 0, (pt.y - camY) | 0, pt.sz, pt.sz);
+    }
+
+    drawMinimalHUD(pid, p);
+    ctx.restore();
+  }
+
+  function drawCenterBarrier() {
+    ctx.fillStyle = "#060e1c";
+    ctx.fillRect(BARRIER_X, 0, BARRIER_W, H);
+    ctx.fillStyle = "#184870";
+    ctx.fillRect(BARRIER_X, 0, 2, H);
+    ctx.fillRect(BARRIER_X + BARRIER_W - 2, 0, 2, H);
+
+    ctx.fillStyle = Math.floor(gTime * 10) % 2 === 0 ? "#38f0ff" : "#1890d0";
+    ctx.fillRect(BARRIER_X + 9, 0, 2, H);
+
+    const top = 30, bot = H - 20, span = bot - top;
+    ctx.fillStyle = "#a8f8ff";
+    ctx.fillRect(BARRIER_X + 2, top, BARRIER_W - 4, 3);
+    for (let pid = 0; pid < 2; pid++) {
+      const f = Math.max(0, Math.min(1, (GROUND_Y - players[pid].y) / (GROUND_Y - GLASS_Y)));
+      const my = (bot - f * span) | 0;
+      const mx = pid === 0 ? BARRIER_X + 3 : BARRIER_X + BARRIER_W - 9;
+      ctx.fillStyle = pid === 0 ? "#38f4ff" : "#ff3868";
+      ctx.fillRect(mx, my - 4, 6, 8);
+    }
+
+    for (const w of warps) {
+      ctx.fillStyle = w.kind === "bomb" ? "#ffe848" : w.kind === "spear" ? "#ff3058" : "#58f4ff";
+      ctx.fillRect(BARRIER_X, (w.screenY - 9) | 0, BARRIER_W, 18);
+    }
+  }
+
+  // =========================================================================
+  // OPENING BLADE RUNNER CITY TITLE SCENE (All Info Here!)
+  // =========================================================================
+  function drawBladeRunnerOpening() {
+    // Toxic amber-teal night sky
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#050712");
+    g.addColorStop(0.45, "#0b1a2e");
+    g.addColorStop(0.78, "#22142c");
+    g.addColorStop(1, "#3a1e18");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // Sweeping Tyrell-style searchlights
+    const s1 = Math.sin(gTime * 0.5) * 220;
+    const s2 = Math.cos(gTime * 0.38) * 240;
+    ctx.fillStyle = "rgba(80, 220, 255, 0.06)";
+    ctx.beginPath();
+    ctx.moveTo(220, H); ctx.lineTo(220 + s1 - 90, 0); ctx.lineTo(220 + s1 + 90, 0); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(740, H); ctx.lineTo(740 + s2 - 90, 0); ctx.lineTo(740 + s2 + 90, 0); ctx.closePath(); ctx.fill();
+
+    // Giant sloped pyramidal megastructure in far center
+    ctx.fillStyle = "#080f1e";
+    ctx.beginPath();
+    ctx.moveTo(260, H); ctx.lineTo(380, 120); ctx.lineTo(580, 120); ctx.lineTo(700, H); ctx.closePath();
+    ctx.fill();
+    // Grid lights on megastructure
+    for (let y = 150; y < H - 40; y += 18) {
+      for (let x = 350; x < 610; x += 26) {
+        if ((x + y) % 5 === 0) {
+          ctx.fillStyle = (x * y) % 7 === 0 ? "#ff9030" : "#30d8ff";
+          ctx.fillRect(x, y, 4, 2);
+        }
+      }
+    }
+
+    // Foreground left & right cyber skyscrapers with neon kanji/billboards
+    const towersFG = [
+      { x: 0,   w: 165, y: 80  },
+      { x: 150, w: 110, y: 190 },
+      { x: 700, w: 120, y: 160 },
+      { x: 805, w: 155, y: 60  }
+    ];
+    for (const tw of towersFG) {
+      ctx.fillStyle = "#050914";
+      ctx.fillRect(tw.x, tw.y, tw.w, H - tw.y);
+      ctx.fillStyle = "#162e4c";
+      ctx.fillRect(tw.x, tw.y, 2, H - tw.y);
+      for (let wy = tw.y + 18; wy < H - 30; wy += 16) {
+        ctx.fillStyle = (wy + tw.x) % 4 === 0 ? "rgba(255, 168, 40, 0.55)" : "rgba(40, 224, 255, 0.35)";
+        ctx.fillRect(tw.x + 18, wy, 8, 3);
+        ctx.fillRect(tw.x + tw.w - 30, wy, 8, 3);
+      }
+    }
+
+    // Glowing vertical neon billboards
+    ctx.fillStyle = "#061824";
+    ctx.fillRect(118, 120, 26, 170);
+    ctx.strokeStyle = "#00f0ff";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(118, 120, 26, 170);
+    ctx.font = "bold 14px monospace";
+    ctx.fillStyle = "#68f8ff";
+    ["S", "E", "C", "-", "9"].forEach((ch, idx) => ctx.fillText(ch, 126, 148 + idx * 28));
+
+    ctx.fillStyle = "#1c0814";
+    ctx.fillRect(822, 110, 26, 170);
+    ctx.strokeStyle = "#ff2858";
+    ctx.strokeRect(822, 110, 26, 170);
+    ctx.fillStyle = "#ff6888";
+    ["A", "P", "E", "X"].forEach((ch, idx) => ctx.fillText(ch, 830, 144 + idx * 32));
+
+    // Flying hover-spinners with light trails
+    for (const sp of spinners) {
+      ctx.fillStyle = sp.col;
+      ctx.fillRect(sp.x | 0, sp.y | 0, sp.size * 3, sp.size);
+      ctx.fillStyle = "rgba(255,255,255,0.6)";
+      ctx.fillRect((sp.x + (sp.vx > 0 ? sp.size * 2 : 0)) | 0, sp.y | 0, 2, 2);
+    }
+
+    // Diagonal cyber-rain across the city
+    ctx.strokeStyle = "rgba(120, 224, 255, 0.25)";
+    ctx.lineWidth = 1;
+    for (const r of rainDrops) {
+      ctx.beginPath();
+      ctx.moveTo(r.x, r.y);
+      ctx.lineTo(r.x - 3, r.y + r.len);
+      ctx.stroke();
+    }
+
+    // Perfect Dark style translucent glass mission briefing panel
+    ctx.fillStyle = "rgba(6, 14, 28, 0.86)";
+    ctx.fillRect(180, 68, W - 360, H - 126);
+    ctx.strokeStyle = "#28c8f0";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(180, 68, W - 360, H - 126);
+
+    ctx.textAlign = "center";
+    ctx.font = "bold 36px monospace";
+    ctx.fillStyle = "#48f4ff";
+    ctx.fillText("SECTOR-9 // BREACH", W / 2, 120);
+
+    ctx.font = "bold 13px monospace";
+    ctx.fillStyle = "#ff9838";
+    ctx.fillText("16-BIT CYBORG TOWER RACE", W / 2, 146);
+
+    ctx.textAlign = "left";
+    ctx.font = "13px monospace";
+    ctx.fillStyle = "#d0f0ff";
+    ctx.fillText("Climb 8 floors, shoot tech crates & shatter the Glass Ceiling first!", 214, 184);
+
+    // Crate Item Icons + Descriptions
+    ctx.drawImage(BOMB_IMG, 224, 212);
+    ctx.fillStyle = "#ffc048";
+    ctx.fillText("5s FUSE BOMB: Cook to <2s to blast rival -2 FLOORS (early = DUD)", 256, 226);
+
+    ctx.drawImage(JET_IMG, 222, 248);
+    ctx.fillStyle = "#58f4ff";
+    ctx.fillText("JETPACK: Boost straight up 3 FULL LEVELS!", 256, 260);
+
+    ctx.drawImage(SPEAR_IMG_R, 222, 284);
+    ctx.fillStyle = "#ff5878";
+    ctx.fillText("CYBER-SPEAR: Yanks rival into the wall & leaves them DAZED 3s!", 256, 296);
+
+    ctx.fillStyle = "#ffe868";
+    ctx.fillText("WALL LOCK BUTTONS: Freeze rival's upward climb for 2s!", 256, 330);
+
+    // Controls Box
+    ctx.fillStyle = "rgba(12, 28, 48, 0.9)";
+    ctx.fillRect(212, 356, W - 424, 72);
+    ctx.strokeStyle = "#1c6898";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(212, 356, W - 424, 72);
+
+    ctx.textAlign = "center";
+    ctx.font = "bold 13px monospace";
+    ctx.fillStyle = "#58f4ff";
+    ctx.fillText("P1 (BLUE):   W Jump  |  A/D Walk  |  S Drop  |  F Shoot", W / 2, 384);
+    ctx.fillStyle = "#ff6888";
+    ctx.fillText("P2 (RED):    ↑ Jump  |  ←/→ Walk  |  ↓ Drop  |  K Shoot", W / 2, 410);
+
+    if (Math.floor(gTime * 3) % 2 === 0) {
+      ctx.font = "bold 19px monospace";
+      ctx.fillStyle = "#ffe858";
+      ctx.fillText("PRESS ENTER OR SPACE TO DEPLOY", W / 2, 484);
+    }
+    ctx.textAlign = "left";
+  }
+
+  function drawOverlay() {
+    if (state === "countdown") {
+      ctx.textAlign = "center";
+      ctx.font = "bold 54px monospace";
+      const txt = countdown > 0.65 ? "READY" : "GO!";
+      ctx.fillStyle = "#040812";
+      ctx.fillText(txt, W / 2 + 4, H / 2 + 4);
+      ctx.fillStyle = countdown > 0.65 ? "#ffe848" : "#38ff98";
+      ctx.fillText(txt, W / 2, H / 2);
+      ctx.textAlign = "left";
+    } else if (state === "gameover") {
+      ctx.fillStyle = "rgba(4, 10, 22, 0.78)";
+      ctx.fillRect(230, 195, W - 460, 185);
+      ctx.strokeStyle = winner === 0 ? "#38f4ff" : "#ff3868";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(230, 195, W - 460, 185);
+
+      ctx.textAlign = "center";
+      ctx.font = "bold 30px monospace";
+      ctx.fillStyle = winner === 0 ? "#58f4ff" : "#ff6888";
+      ctx.fillText(winner === 0 ? "PLAYER 1 BREACHED!" : "PLAYER 2 BREACHED!", W / 2, 256);
+      ctx.font = "bold 14px monospace";
+      ctx.fillStyle = "#d8f4ff";
+      ctx.fillText("GLASS CEILING SHATTERED", W / 2, 290);
+      if (Math.floor(gTime * 3) % 2 === 0) {
+        ctx.fillStyle = "#ffe858";
+        ctx.fillText("ENTER / SPACE / R FOR REMATCH", W / 2, 344);
+      }
+      ctx.textAlign = "left";
+    }
+  }
+
+  // =========================================================================
+  // MAIN LOOP
+  // =========================================================================
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    gTime += dt;
+
+    if (hitstop > 0) {
+      hitstop -= dt;
+    } else {
+      if (shake > 0) shake -= dt;
+      updateEffects(dt);
+
+      if (state === "countdown") {
+        const prev = countdown;
+        countdown -= dt;
+        if (prev > 0.65 && countdown <= 0.65) SFX.ready(true);
+        if (countdown <= 0) state = "playing";
+      } else if (state === "playing") {
+        updateMovers(dt);
+        updatePlayer(players[0], dt);
+        if (state === "playing") updatePlayer(players[1], dt);
+        updateHooks(dt);
+        updateShots(dt);
+      } else if (state === "gameover") {
+        const w = players[winner];
+        if (w) {
+          w.vy = Math.min(40, w.vy + GRAVITY * 0.4 * dt);
+          w.y = Math.max(20, w.y + w.vy * dt);
+          w.camY += (0 - w.camY) * Math.min(1, dt * 4);
+        }
+      }
+    }
+
+    ctx.save();
+    if (shake > 0) {
+      const m = shake * 15;
+      ctx.translate(((Math.random() - 0.5) * m) | 0, ((Math.random() - 0.5) * m) | 0);
+    }
+
+    if (state === "title") {
+      drawBladeRunnerOpening();
+    } else {
+      ctx.fillStyle = "#040710";
+      ctx.fillRect(0, 0, W, H);
+      drawViewport(0, P1_VX);
+      drawViewport(1, P2_VX);
+      drawCenterBarrier();
+      drawOverlay();
+    }
+
+    ctx.restore();
+    requestAnimationFrame(loop);
+  }
+
+  const btnSound = document.getElementById("btnSound");
+  const btnRestart = document.getElementById("btnRestart");
+
+  btnSound.addEventListener("click", () => {
+    soundOn = !soundOn;
+    btnSound.textContent = soundOn ? "SFX: ON" : "SFX: OFF";
+    btnSound.classList.toggle("on", soundOn);
+    btnSound.blur();
+  });
+
+  btnRestart.addEventListener("click", () => {
+    startCountdown();
+    btnRestart.blur();
+  });
+
+  buildWorld();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
